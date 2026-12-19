@@ -108,7 +108,7 @@ interface TrafficEntity {
   length: number;
   width: number;
   color: string;
-  kind: 'sedan' | 'taxi' | 'van' | 'truck';
+  kind: 'sedan' | 'taxi' | 'van' | 'truck' | 'bus' | 'luxury';
   nearMissedCooldown: number;
 }
 
@@ -426,8 +426,25 @@ export class RaceEngine {
 
     const count = Math.round(density * 52);
     const samples = this.track.samples;
-    const kinds: TrafficEntity['kind'][] = ['sedan', 'sedan', 'taxi', 'van', 'truck'];
-    const colors = ['#64748B', '#475569', '#D97706', '#94A3B8', '#334155', '#E5E7EB'];
+    const theme = this.env.cityTheme;
+
+    const kinds: TrafficEntity['kind'][] =
+      theme === 'london'
+        ? ['sedan', 'bus', 'taxi', 'sedan', 'van']
+        : theme === 'new_york'
+          ? ['taxi', 'taxi', 'sedan', 'van', 'truck']
+          : theme === 'dubai'
+            ? ['luxury', 'luxury', 'sedan', 'van']
+            : theme === 'detroit'
+              ? ['truck', 'van', 'sedan', 'truck']
+              : theme === 'los_angeles'
+                ? ['luxury', 'sedan', 'van', 'sedan']
+                : ['sedan', 'taxi', 'van', 'sedan', 'truck'];
+
+    const colors =
+      theme === 'dubai'
+        ? ['#F8FAFC', '#0F172A', '#38BDF8', '#E2E8F0', '#F59E0B']
+        : ['#64748B', '#475569', '#D97706', '#94A3B8', '#334155', '#E5E7EB'];
 
     for (let i = 0; i < count; i++) {
       const idx = Math.floor(((i + 1) / (count + 2)) * (samples.length - 45)) + 22;
@@ -438,6 +455,9 @@ export class RaceEngine {
       const laneOffset = sameDir ? laneMag : -laneMag;
       const angle = Math.atan2(s.ty, s.tx) + (sameDir ? 0 : Math.PI);
 
+      const taxiColor = theme === 'london' ? '#18181B' : theme === 'tokyo' ? '#22C55E' : '#FBBF24';
+      const busColor = theme === 'london' ? '#DC2626' : '#2563EB';
+
       this.traffic.push({
         x: s.x + s.nx * laneOffset,
         y: s.y + s.ny * laneOffset,
@@ -446,10 +466,24 @@ export class RaceEngine {
         angle,
         sampleIdx: idx,
         laneOffset,
-        targetSpeed: kind === 'truck' ? 160 : kind === 'van' ? 195 : 230,
-        length: kind === 'truck' ? 105 : kind === 'van' ? 76 : 66,
-        width: kind === 'truck' ? 38 : 32,
-        color: kind === 'taxi' ? '#FBBF24' : colors[i % colors.length],
+        targetSpeed:
+          kind === 'truck'
+            ? 160
+            : kind === 'bus'
+              ? 172
+              : kind === 'van'
+                ? 198
+                : kind === 'luxury'
+                  ? 265
+                  : 230,
+        length: kind === 'truck' ? 105 : kind === 'bus' ? 108 : kind === 'van' ? 76 : 66,
+        width: kind === 'truck' || kind === 'bus' ? 38 : 32,
+        color:
+          kind === 'taxi'
+            ? taxiColor
+            : kind === 'bus'
+              ? busColor
+              : colors[i % colors.length],
         kind,
         nearMissedCooldown: 0,
       });
@@ -1540,8 +1574,10 @@ export class RaceEngine {
       ctx.restore();
     }
 
-    // 8. Roadside Buildings, Trees, Streetlights, Gantries, Tunnel Ribs (culled to camera viewport!)
-    this.renderScenery(ctx, w, h);
+    // 8. Roadside Buildings, Trees, Streetlights, Pedestrians, Elevated Trains (culled to camera viewport!)
+    this.renderPedestrians(ctx, w, h, nowSec);
+    this.renderScenery(ctx, w, h, nowSec);
+    this.renderElevatedTrains(ctx, w, h, nowSec);
 
     // 9. World-space Score Popups
     for (const pop of this.popups) {
@@ -1572,10 +1608,10 @@ export class RaceEngine {
     const minY = this.camY - viewHalfH;
     const maxY = this.camY + viewHalfH;
 
-    if (this.env.id === 'coastal') {
-      // Animated ocean water shimmer
+    if (this.env.cityTheme === 'los_angeles') {
+      // Animated ocean water shimmer along PCH coast
       const t = performance.now() * 0.0012;
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
       ctx.lineWidth = 2;
       const startY = Math.floor(minY / 90) * 90;
       for (let y = startY; y < maxY; y += 90) {
@@ -1587,9 +1623,28 @@ export class RaceEngine {
         }
         ctx.stroke();
       }
-    } else if (this.env.id === 'downtown' || this.env.id === 'nightlife' || this.env.id === 'industrial') {
-      // Subtle city pavement grid
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+    } else if (this.env.cityTheme === 'dubai') {
+      // Subtle desert dune contour lines
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.05)';
+      ctx.lineWidth = 2;
+      const step = 180;
+      for (let y = Math.floor(minY / step) * step; y < maxY; y += step) {
+        ctx.beginPath();
+        for (let x = Math.floor(minX / 120) * 120; x < maxX; x += 120) {
+          const duneY = y + Math.sin(x * 0.005) * 18;
+          if (x === Math.floor(minX / 120) * 120) ctx.moveTo(x, duneY);
+          else ctx.lineTo(x, duneY);
+        }
+        ctx.stroke();
+      }
+    } else if (
+      this.env.cityTheme === 'new_york' ||
+      this.env.cityTheme === 'tokyo' ||
+      this.env.cityTheme === 'detroit' ||
+      this.env.cityTheme === 'london'
+    ) {
+      // Subtle city block & sidewalk grid
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.032)';
       ctx.lineWidth = 1;
       const step = 140;
       for (let x = Math.floor(minX / step) * step; x < maxX; x += step) {
@@ -1826,6 +1881,23 @@ export class RaceEngine {
       ctx.fillRect(-hl + 4, -hw + 3, t.length * 0.66, t.width - 6);
       ctx.fillStyle = '#1E293B';
       ctx.fillRect(hl - 18, -hw + 4, 10, t.width - 8);
+    } else if (t.kind === 'bus') {
+      // Iconic double-decker / city bus roof with AC pods & skylight strip
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(-hl + 10, -hw + 5, t.length - 22, t.width - 10);
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(hl - 11, -hw + 4, 7, t.width - 8);
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.fillRect(-hl + 18, -hw + 8, 18, t.width - 16);
+      ctx.fillRect(-6, -hw + 8, 18, t.width - 16);
+    } else if (t.kind === 'luxury') {
+      // Sleek panoramic glass roof & aero vents
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.roundRect(-hl * 0.42, -hw + 4, t.length * 0.52, t.width - 8, 4);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(-hl * 0.15, -hw + 6, t.length * 0.25, t.width - 12);
     } else {
       // Windshield & rear glass
       ctx.fillStyle = '#111827';
@@ -1833,8 +1905,8 @@ export class RaceEngine {
       ctx.roundRect(-hl * 0.45, -hw + 4, t.length * 0.48, t.width - 8, 3);
       ctx.fill();
       if (t.kind === 'taxi') {
-        ctx.fillStyle = '#111827';
-        ctx.fillRect(-4, -5, 8, 10);
+        ctx.fillStyle = this.env.cityTheme === 'london' ? '#F59E0B' : '#FEF3C7';
+        ctx.fillRect(-3, -5, 6, 10);
       }
     }
 
@@ -1849,61 +1921,249 @@ export class RaceEngine {
     ctx.restore();
   }
 
-  private renderScenery(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    const viewMargin = 260;
+  private renderPedestrians(ctx: CanvasRenderingContext2D, w: number, h: number, nowSec: number): void {
+    const viewMargin = 220;
+    const halfW = (w * 0.5) / this.camZoom + viewMargin;
+    const halfH = (h * 0.5) / this.camZoom + viewMargin;
+
+    for (const ped of this.track.pedestrians) {
+      if (Math.abs(ped.baseX - this.camX) > halfW || Math.abs(ped.baseY - this.camY) > halfH) continue;
+      const walk = Math.sin(nowSec * ped.speed + ped.phase) * ped.range;
+      const px = ped.baseX + ped.tx * walk;
+      const py = ped.baseY + ped.ty * walk;
+
+      ctx.fillStyle = 'rgba(0,0,0,0.38)';
+      ctx.beginPath();
+      ctx.arc(px + 2, py + 2, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = ped.jacketColor;
+      ctx.beginPath();
+      ctx.arc(px, py, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#1E293B';
+      ctx.beginPath();
+      ctx.arc(px, py, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private renderElevatedTrains(ctx: CanvasRenderingContext2D, w: number, h: number, nowSec: number): void {
+    const viewMargin = 600;
+    const halfW = (w * 0.5) / this.camZoom + viewMargin;
+    const halfH = (h * 0.5) / this.camZoom + viewMargin;
+
+    for (const rail of this.track.railCorridors) {
+      const midX = (rail.x1 + rail.x2) * 0.5;
+      const midY = (rail.y1 + rail.y2) * 0.5;
+      if (Math.abs(midX - this.camX) > halfW + rail.length * 0.5 || Math.abs(midY - this.camY) > halfH + rail.length * 0.5) {
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(rail.x1, rail.y1);
+      ctx.rotate(rail.angle);
+
+      // Viaduct shadow + concrete bridge deck + dual steel rails
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+      ctx.fillRect(0, -14, rail.length, 44);
+      ctx.fillStyle = '#1E293B';
+      ctx.fillRect(0, -22, rail.length, 44);
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -10);
+      ctx.lineTo(rail.length, -10);
+      ctx.moveTo(0, 10);
+      ctx.lineTo(rail.length, 10);
+      ctx.stroke();
+
+      // Animated 4-car commuter train gliding smoothly across viaduct
+      const cycle = ((nowSec * rail.speed + rail.phase * rail.length) % (rail.length + 700)) - 350;
+      const cars = 4;
+      const carLen = 96;
+      const gap = 8;
+      for (let c = 0; c < cars; c++) {
+        const cx = cycle - c * (carLen + gap);
+        ctx.fillStyle = rail.trainColor;
+        ctx.beginPath();
+        ctx.roundRect(cx, -14, carLen, 28, c === 0 ? 7 : 3);
+        ctx.fill();
+
+        ctx.fillStyle = rail.stripeColor;
+        ctx.fillRect(cx + 4, -2, carLen - 8, 4);
+
+        // Glowing passenger windows
+        ctx.fillStyle = '#FEF3C7';
+        for (let wx = cx + 10; wx < cx + carLen - 16; wx += 14) {
+          ctx.fillRect(wx, -11, 8, 4);
+          ctx.fillRect(wx, 7, 8, 4);
+        }
+      }
+
+      // Leading train headlight cone
+      const headGrad = ctx.createLinearGradient(cycle + carLen, 0, cycle + carLen + 140, 0);
+      headGrad.addColorStop(0, 'rgba(254, 243, 199, 0.45)');
+      headGrad.addColorStop(1, 'rgba(254, 243, 199, 0)');
+      ctx.fillStyle = headGrad;
+      ctx.beginPath();
+      ctx.moveTo(cycle + carLen, -8);
+      ctx.lineTo(cycle + carLen + 140, -26);
+      ctx.lineTo(cycle + carLen + 140, 26);
+      ctx.lineTo(cycle + carLen, 8);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  private renderScenery(ctx: CanvasRenderingContext2D, w: number, h: number, nowSec: number): void {
+    const viewMargin = 280;
     const halfW = (w * 0.5) / this.camZoom + viewMargin;
     const halfH = (h * 0.5) / this.camZoom + viewMargin;
 
     for (const p of this.track.props) {
       if (Math.abs(p.x - this.camX) > halfW || Math.abs(p.y - this.camY) > halfH) continue;
-      this.drawProp(ctx, p);
+      this.drawProp(ctx, p, nowSec);
     }
   }
 
-  private drawProp(ctx: CanvasRenderingContext2D, p: SceneryProp): void {
+  private drawProp(ctx: CanvasRenderingContext2D, p: SceneryProp, nowSec: number): void {
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(p.angle);
 
-    if (p.kind === 'building') {
-      // Drop shadow
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      ctx.fillRect(-p.w * 0.5 + 8, -p.h * 0.5 + 8, p.w, p.h);
+    if (p.kind === 'building' || p.kind === 'skyscraper') {
+      ctx.fillStyle = 'rgba(0,0,0,0.48)';
+      ctx.fillRect(-p.w * 0.5 + 10, -p.h * 0.5 + 10, p.w, p.h);
 
-      // Rooftop base
       ctx.fillStyle = p.color;
       ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
-      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.1)';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
 
-      // Lit window edge strip & rooftop HVAC unit
+      // Illuminated facade strips + rooftop helipad/HVAC
       ctx.fillStyle = p.accent;
-      ctx.globalAlpha = 0.65;
+      ctx.globalAlpha = p.kind === 'skyscraper' ? 0.72 : 0.55;
       ctx.fillRect(-p.w * 0.42, -p.h * 0.5 + 2, p.w * 0.84, 3);
       ctx.fillRect(-p.w * 0.42, p.h * 0.5 - 5, p.w * 0.84, 3);
       ctx.globalAlpha = 1;
 
-      ctx.fillStyle = '#0F172A';
-      ctx.fillRect(-12, -10, 24, 20);
-      ctx.strokeStyle = '#334155';
-      ctx.strokeRect(-12, -10, 24, 20);
+      if (p.kind === 'skyscraper') {
+        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.min(p.w, p.h) * 0.22, 0, Math.PI * 2);
+        ctx.stroke();
+        // Blinking aviation beacon on tall towers
+        if (Math.sin(nowSec * 3.2 + p.seed * 6) > 0.3) {
+          ctx.fillStyle = '#EF4444';
+          ctx.beginPath();
+          ctx.arc(-p.w * 0.32, -p.h * 0.32, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(-12, -10, 24, 20);
+      }
+    } else if (p.kind === 'brownstone' || p.kind === 'pub') {
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.fillRect(-p.w * 0.5 + 6, -p.h * 0.5 + 6, p.w, p.h);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.strokeRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      // Warm street-level shop/pub awning glow
+      ctx.fillStyle = p.accent;
+      ctx.globalAlpha = 0.78;
+      ctx.fillRect(-p.w * 0.38, -p.h * 0.5 + 2, p.w * 0.76, 4);
+      ctx.fillRect(-p.w * 0.38, p.h * 0.5 - 6, p.w * 0.76, 4);
+      ctx.globalAlpha = 1;
+      if (p.kind === 'brownstone') {
+        // Rooftop fire-escape metal grate detail
+        ctx.strokeStyle = '#1F2937';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-p.w * 0.35, -p.h * 0.35, p.w * 0.7, p.h * 0.7);
+      }
+    } else if (p.kind === 'shopfront') {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(-p.w * 0.5 + 6, -p.h * 0.5 + 6, p.w, p.h);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      const pulse = 0.65 + 0.35 * Math.sin(nowSec * 3.5 + p.seed * 8);
+      ctx.fillStyle = p.accent;
+      ctx.globalAlpha = pulse;
+      ctx.fillRect(-p.w * 0.44, -p.h * 0.5 + 2, p.w * 0.88, 5);
+      ctx.fillRect(-p.w * 0.44, p.h * 0.5 - 7, p.w * 0.88, 5);
+      ctx.globalAlpha = 1;
+    } else if (p.kind === 'billboard') {
+      ctx.fillStyle = '#0B0D11';
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      const shift = Math.sin(nowSec * 2.8 + p.seed * 10) > 0;
+      ctx.fillStyle = shift ? p.accent : '#F8FAFC';
+      ctx.globalAlpha = 0.82;
+      ctx.fillRect(-p.w * 0.44, -p.h * 0.38, p.w * 0.88, p.h * 0.76);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = p.accent;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
     } else if (p.kind === 'neon_sign') {
       ctx.fillStyle = p.color;
       ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
       ctx.save();
       ctx.shadowColor = p.accent;
-      ctx.shadowBlur = 22;
+      ctx.shadowBlur = 18;
       ctx.strokeStyle = p.accent;
       ctx.lineWidth = 3;
       ctx.strokeRect(-p.w * 0.42, -p.h * 0.42, p.w * 0.84, p.h * 0.84);
       ctx.restore();
+    } else if (p.kind === 'traffic_light') {
+      const cycle = (nowSec + p.seed) % 9;
+      const sigColor = cycle < 4.5 ? '#22C55E' : cycle < 6 ? '#F59E0B' : '#EF4444';
+      ctx.fillStyle = '#1E293B';
+      ctx.fillRect(-5, -9, 10, 18);
+      ctx.fillStyle = sigColor;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `${sigColor}33`;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.kind === 'parked_car') {
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.beginPath();
+      ctx.roundRect(-p.w * 0.5 + 2, -p.h * 0.5 + 2, p.w, p.h, 4);
+      ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.roundRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h, 4);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.roundRect(-p.w * 0.2, -p.h * 0.36, p.w * 0.44, p.h * 0.72, 2);
+      ctx.fill();
+    } else if (p.kind === 'construction') {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -4, p.w, 8);
+      ctx.fillStyle = '#F8FAFC';
+      for (let x = -p.w * 0.45; x < p.w * 0.45; x += 18) {
+        ctx.fillRect(x, -4, 8, 8);
+      }
+      if (Math.sin(nowSec * 6 + p.seed) > 0) {
+        ctx.fillStyle = p.accent;
+        ctx.beginPath();
+        ctx.arc(-p.w * 0.42, 0, 4, 0, Math.PI * 2);
+        ctx.arc(p.w * 0.42, 0, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else if (p.kind === 'warehouse') {
       ctx.fillStyle = 'rgba(0,0,0,0.4)';
       ctx.fillRect(-p.w * 0.5 + 6, -p.h * 0.5 + 6, p.w, p.h);
       ctx.fillStyle = p.color;
       ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
-      // Corrugated roof ribs
       ctx.strokeStyle = 'rgba(255,255,255,0.06)';
       ctx.lineWidth = 2;
       for (let x = -p.w * 0.45; x < p.w * 0.45; x += 12) {
@@ -1922,7 +2182,6 @@ export class RaceEngine {
       ctx.fillRect(-p.w * 0.5 + 5, -p.h * 0.5 + 5, p.w, p.h);
       ctx.fillStyle = p.color;
       ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
-      // Pitched roof ridge line
       ctx.strokeStyle = 'rgba(255,255,255,0.18)';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -1989,7 +2248,6 @@ export class RaceEngine {
       ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (p.kind === 'tunnel_light') {
-      // Overhead concrete tunnel beam & warm sodium light pool
       ctx.fillStyle = 'rgba(20, 22, 28, 0.75)';
       ctx.fillRect(-5, -p.w * 0.5, 10, p.w);
       const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 88);
@@ -2015,6 +2273,29 @@ export class RaceEngine {
   }
 
   private renderScreenOverlays(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    // Weather overlays: Tokyo rain streaks & mist atmosphere
+    if (this.env.weather === 'rain') {
+      const t = performance.now() * 0.04;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.16)';
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 42; i++) {
+        const rx = ((i * 197 + t * 14) % (w + 120)) - 60;
+        const ry = ((i * 313 + t * 26) % (h + 120)) - 60;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 14, ry + 32);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (this.env.weather === 'heat') {
+      const warm = ctx.createLinearGradient(0, 0, w, h);
+      warm.addColorStop(0, 'rgba(245, 158, 11, 0.08)');
+      warm.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = warm;
+      ctx.fillRect(0, 0, w, h);
+    }
+
     // Atmospheric dark edge vignette on night tracks
     if (this.env.isNight) {
       const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);

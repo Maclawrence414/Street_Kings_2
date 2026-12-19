@@ -32,7 +32,7 @@ export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
             return (
               <div
                 key={rival.id}
-                className="bg-[#131720] border border-white/10 rounded-xl overflow-hidden flex flex-col justify-between"
+                className="bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 rounded-2xl overflow-hidden flex flex-col justify-between"
               >
                 <div>
                   <div className="p-5 flex items-start gap-4">
@@ -129,7 +129,7 @@ export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
             return (
               <div
                 key={ev.id}
-                className="p-4 rounded-xl bg-[#131720] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                className="p-4 rounded-2xl bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
               >
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-xs text-slate-400">

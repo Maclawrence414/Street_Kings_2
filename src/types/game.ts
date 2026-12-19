@@ -105,6 +105,18 @@ export type RoadCondition = 'dry' | 'wet' | 'gravel_edge' | 'tunnel_smooth';
 
 export type SectionType = 'normal' | 'highway' | 'bridge' | 'tunnel' | 'narrow';
 
+export type CityTheme =
+  | 'london'
+  | 'new_york'
+  | 'detroit'
+  | 'dubai'
+  | 'los_angeles'
+  | 'hakone'
+  | 'shuto_tunnel'
+  | 'tokyo';
+
+export type WeatherKind = 'clear' | 'mist' | 'rain' | 'heat';
+
 export interface TrackWaypoint {
   x: number;
   y: number;
@@ -115,6 +127,9 @@ export interface TrackWaypoint {
 export interface EnvironmentDefinition {
   id: EnvironmentId;
   name: string;
+  city: string;
+  cityTheme: CityTheme;
+  weather: WeatherKind;
   subtitle: string;
   description: string;
   roadCondition: RoadCondition;

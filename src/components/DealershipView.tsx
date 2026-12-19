@@ -82,8 +82,8 @@ export function DealershipView({ save, onBuyCar, onSelectCar }: DealershipViewPr
                 }}
                 className={`text-left p-4 rounded-xl border transition-all cursor-pointer ${
                   selected
-                    ? 'bg-[#191F2B] border-amber-500'
-                    : 'bg-[#131720] border-white/10 hover:border-white/25'
+                    ? 'bg-[#19202E]/90 backdrop-blur-xl border-amber-500 shadow-[0_0_20px_rgba(245,158,11,0.18)]'
+                    : 'bg-[#0F131C]/74 backdrop-blur-xl border-white/12 hover:border-white/28'
                 }`}
               >
                 <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
@@ -118,7 +118,7 @@ export function DealershipView({ save, onBuyCar, onSelectCar }: DealershipViewPr
         </div>
 
         {/* Right 5 Cols: Showroom Inspector */}
-        <div className="lg:col-span-5 bg-[#131720] border border-white/10 rounded-xl p-5 space-y-5 sticky top-24">
+        <div className="lg:col-span-5 bg-[#0F131C]/76 backdrop-blur-xl border border-white/12 rounded-2xl p-5 space-y-5 sticky top-24">
           <div className="h-[230px] rounded-lg bg-[#0B0D11] border border-white/10 overflow-hidden relative">
             <CarPreviewCanvas
               car={inspected}

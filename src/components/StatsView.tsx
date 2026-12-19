@@ -37,7 +37,7 @@ export function StatsView({ save }: StatsViewProps) {
           { label: 'Total Cash Earned', value: `$${save.stats.totalCashEarned.toLocaleString()}` },
           { label: 'Owned Vehicles', value: `${Object.keys(save.ownedCars).length} / 10` },
         ].map((item) => (
-          <div key={item.label} className="bg-[#131720] border border-white/10 rounded-xl p-4 space-y-1">
+          <div key={item.label} className="bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 rounded-2xl p-4 space-y-1">
             <div className="text-xs text-slate-400">{item.label}</div>
             <div className="font-display text-2xl font-bold text-white font-mono-tabular">{item.value}</div>
           </div>
@@ -53,8 +53,8 @@ export function StatsView({ save }: StatsViewProps) {
             return (
               <div
                 key={champ.id}
-                className={`p-5 rounded-xl border flex items-center gap-4 ${
-                  won ? 'bg-[#191F2B] border-amber-500/60' : 'bg-[#131720] border-white/10 opacity-65'
+                className={`p-5 rounded-2xl border backdrop-blur-xl flex items-center gap-4 ${
+                  won ? 'bg-[#19202E]/88 border-amber-500/60' : 'bg-[#0F131C]/74 border-white/12 opacity-70'
                 }`}
               >
                 <Trophy className={`w-9 h-9 shrink-0 ${won ? 'text-amber-400' : 'text-slate-600'}`} />
@@ -74,7 +74,7 @@ export function StatsView({ save }: StatsViewProps) {
       {/* District Lap & Drift Records */}
       <section className="space-y-3">
         <h2 className="font-display text-2xl font-bold text-white">District Records</h2>
-        <div className="bg-[#131720] border border-white/10 rounded-xl overflow-hidden">
+        <div className="bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#0E1118] text-slate-400 border-b border-white/10">

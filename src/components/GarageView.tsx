@@ -157,8 +157,8 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                 onClick={() => handleCarSwitch(id)}
                 className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-amber-500 text-black border-amber-500'
-                    : 'bg-[#131720] text-slate-300 border-white/10 hover:border-white/25'
+                    ? 'bg-amber-500 text-black border-amber-400'
+                    : 'bg-[#10141D]/72 backdrop-blur-md text-slate-200 border-white/12 hover:border-white/28'
                 }`}
               >
                 {c.brand} {c.name}
@@ -172,7 +172,7 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 5 Cols: Interactive Vehicle Preview + Live Specs */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="relative rounded-xl overflow-hidden border border-white/10 bg-[#10131B] h-[340px]">
+          <div className="relative rounded-2xl overflow-hidden border border-white/12 bg-[#10131B]/75 backdrop-blur-xl h-[340px]">
             <img
               src="/src/assets/images/garage_bay_backdrop_1797698957518.jpg"
               alt="Underground tuning garage bay"
@@ -269,7 +269,7 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
           )}
 
           {/* Live Vehicle Telemetry Stats */}
-          <div className="bg-[#131720] border border-white/10 rounded-xl p-5 space-y-3">
+          <div className="bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 rounded-2xl p-5 space-y-3">
             <h2 className="font-display text-xl font-bold text-white">Performance Telemetry</h2>
             <div className="space-y-2.5">
               {statRows.map((row) => {
@@ -302,7 +302,7 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
         </div>
 
         {/* Right 7 Cols: Upgrades & Visual Customisation */}
-        <div className="lg:col-span-7 bg-[#131720] border border-white/10 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="lg:col-span-7 bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 rounded-2xl p-5 sm:p-6 space-y-5">
           {/* Segmented Switch */}
           <div className="flex items-center gap-1 p-1 bg-[#0B0D11] rounded-lg border border-white/10 w-fit">
             <button
