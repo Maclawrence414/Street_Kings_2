@@ -1,0 +1,96 @@
+import { CARS, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars';
+import { GameSettings, PlayerSaveData } from '../types/game';
+
+const STORAGE_KEY = 'street_kings_save_v1';
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  masterVolume: 0.7,
+  sfxVolume: 0.8,
+  musicVolume: 0.45,
+  touchControls: 'auto',
+  particleQuality: 'high',
+  showSpeedLines: true,
+  cameraShake: true,
+  minimapVisible: true,
+};
+
+export function createInitialSaveData(): PlayerSaveData {
+  const starterCar = CARS[0];
+  return {
+    cash: 2500,
+    reputation: 0,
+    xp: 0,
+    level: 1,
+    activeCarId: starterCar.id,
+    ownedCars: {
+      [starterCar.id]: {
+        carId: starterCar.id,
+        upgrades: { ...DEFAULT_UPGRADES },
+        customization: createDefaultCustomization(starterCar),
+      },
+    },
+    defeatedRivals: [],
+    completedCareerEvents: [],
+    wonChampionships: [],
+    bestLapTimes: {},
+    bestDriftScores: {},
+    unlockedCosmetics: [],
+    stats: {
+      racesPlayed: 0,
+      racesWon: 0,
+      rivalsDefeated: 0,
+      totalDistanceKm: 0,
+      highestSpeedKmh: 0,
+      totalDriftPoints: 0,
+      nearMisses: 0,
+      takedowns: 0,
+      totalCashEarned: 0,
+    },
+    settings: { ...DEFAULT_SETTINGS },
+  };
+}
+
+export function loadSaveData(): PlayerSaveData {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createInitialSaveData();
+    const parsed = JSON.parse(raw) as Partial<PlayerSaveData>;
+    const initial = createInitialSaveData();
+    return {
+      ...initial,
+      ...parsed,
+      ownedCars: {
+        ...initial.ownedCars,
+        ...(parsed.ownedCars || {}),
+      },
+      stats: {
+        ...initial.stats,
+        ...(parsed.stats || {}),
+      },
+      settings: {
+        ...initial.settings,
+        ...(parsed.settings || {}),
+      },
+    };
+  } catch {
+    return createInitialSaveData();
+  }
+}
+
+export function persistSaveData(data: PlayerSaveData): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function resetSaveData(): PlayerSaveData {
+  const fresh = createInitialSaveData();
+  persistSaveData(fresh);
+  return fresh;
+}
+
+export function xpForNextLevel(level: number): number {
+  return Math.round(500 * Math.pow(1.28, level - 1));
+}

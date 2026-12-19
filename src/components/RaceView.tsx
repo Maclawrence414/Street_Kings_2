@@ -1,0 +1,558 @@
+import { Pause, Play, RotateCcw, Trophy } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { soundEngine } from '../audio/soundEngine';
+import { ENVIRONMENTS } from '../data/environments';
+import { CHAMPIONSHIPS } from '../data/rivals';
+import { HudSnapshot, RaceEngine } from '../engine/raceEngine';
+import { PlayerSaveData, RaceConfig, RaceResult } from '../types/game';
+
+interface RaceViewProps {
+  config: RaceConfig;
+  save: PlayerSaveData;
+  onCompleteRace: (config: RaceConfig, result: RaceResult) => RaceResult;
+  onNextChampionshipRound: (nextConfig: RaceConfig) => void;
+  onExitToHub: () => void;
+}
+
+function formatTime(sec: number): string {
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  const whole = Math.floor(rem);
+  const ms = Math.floor((rem - whole) * 100);
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
+}
+
+export function RaceView({
+  config,
+  save,
+  onCompleteRace,
+  onNextChampionshipRound,
+  onExitToHub,
+}: RaceViewProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<RaceEngine | null>(null);
+  const [hud, setHud] = useState<HudSnapshot | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [result, setResult] = useState<RaceResult | null>(null);
+  const [runNonce, setRunNonce] = useState(0);
+
+  const env = useMemo(() => ENVIRONMENTS.find((e) => e.id === config.environmentId) || ENVIRONMENTS[0], [config.environmentId]);
+
+  const showTouchControls = useMemo(() => {
+    if (save.settings.touchControls === 'always') return true;
+    if (save.settings.touchControls === 'off') return false;
+    if (typeof window === 'undefined') return false;
+    return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  }, [save.settings.touchControls]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    setPaused(false);
+    setResult(null);
+
+    const engine = new RaceEngine(canvas, config, save, {
+      onHudUpdate: (snapshot) => setHud(snapshot),
+      onPauseToggle: () => {
+        setPaused((prev) => {
+          const next = !prev;
+          engine.setPaused(next);
+          return next;
+        });
+      },
+      onFinish: (rawResult) => {
+        const enriched = onCompleteRace(config, rawResult);
+        setResult(enriched);
+      },
+    });
+
+    engineRef.current = engine;
+    engine.start();
+
+    return () => {
+      engine.destroy();
+      engineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config, runNonce]);
+
+  const togglePause = () => {
+    if (result) return;
+    soundEngine.playUiClick();
+    setPaused((prev) => {
+      const next = !prev;
+      engineRef.current?.setPaused(next);
+      return next;
+    });
+  };
+
+  const handleRestart = () => {
+    soundEngine.playUiClick();
+    setRunNonce((n) => n + 1);
+  };
+
+  const setTouchKey = (key: keyof RaceEngine['touchInput'], active: boolean) => {
+    if (engineRef.current) {
+      engineRef.current.touchInput[key] = active;
+    }
+  };
+
+  // Minimap SVG path transform
+  const minimapData = useMemo(() => {
+    if (!hud || hud.trackPath.length === 0) return null;
+    const { minX, minY, maxX, maxY } = hud.trackBounds;
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    const size = 128;
+    const pad = 10;
+    const scale = Math.min((size - pad * 2) / spanX, (size - pad * 2) / spanY);
+    const offX = (size - spanX * scale) * 0.5;
+    const offY = (size - spanY * scale) * 0.5;
+
+    const toPt = (x: number, y: number) => ({
+      px: offX + (x - minX) * scale,
+      py: offY + (y - minY) * scale,
+    });
+
+    const d = hud.trackPath
+      .map((pt, i) => {
+        const { px, py } = toPt(pt.x, pt.y);
+        return `${i === 0 ? 'M' : 'L'}${px.toFixed(1)},${py.toFixed(1)}`;
+      })
+      .join(' ') + ' Z';
+
+    const dots = hud.racersMinimap.map((r) => ({ ...r, ...toPt(r.x, r.y) }));
+    return { size, d, dots };
+  }, [hud]);
+
+  const championshipNextConfig = useMemo(() => {
+    if (config.mode !== 'championship' || !config.championshipId || result === null) return null;
+    const champ = CHAMPIONSHIPS.find((c) => c.id === config.championshipId);
+    if (!champ) return null;
+    const nextRound = (config.championshipRoundIndex ?? 0) + 1;
+    if (nextRound >= champ.events.length) return null;
+    const ptsTable = [10, 7, 5, 3, 2, 1];
+    const currentPts = (config.championshipStandings?.player ?? 0) + (ptsTable[result.position - 1] ?? 1);
+    return {
+      mode: 'championship' as const,
+      environmentId: champ.events[nextRound].environmentId,
+      laps: champ.events[nextRound].laps,
+      difficulty: champ.difficulty,
+      championshipId: champ.id,
+      championshipRoundIndex: nextRound,
+      championshipStandings: { player: currentPts },
+    };
+  }, [config, result]);
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#0B0D11] select-none">
+      {/* Main 2D Canvas */}
+      <canvas ref={canvasRef} className="w-full h-full block" />
+
+      {/* Top HUD Bar */}
+      {hud && !result && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 p-4 sm:p-5 flex items-start justify-between gap-4">
+          {/* Top-Left: Position, Lap & Timers */}
+          <div className="bg-[#0B0D11]/80 backdrop-blur-md border border-white/10 rounded-xl px-4 py-3 space-y-1.5 min-w-[195px]">
+            <div className="flex items-baseline justify-between gap-4">
+              {config.mode !== 'time_trial' && config.mode !== 'drift_challenge' && config.mode !== 'traffic_challenge' ? (
+                <div>
+                  <span className="text-[11px] text-slate-400 mr-1.5">POS</span>
+                  <span className="font-display text-3xl font-extrabold text-amber-400 font-mono-tabular">
+                    {hud.position}
+                  </span>
+                  <span className="text-sm text-slate-400 font-mono-tabular">/{hud.totalRacers}</span>
+                </div>
+              ) : (
+                <div className="text-xs font-semibold text-amber-400">{env.name}</div>
+              )}
+
+              <div>
+                <span className="text-[11px] text-slate-400 mr-1.5">LAP</span>
+                <span className="font-display text-2xl font-bold text-white font-mono-tabular">
+                  {hud.lap}/{hud.totalLaps}
+                </span>
+              </div>
+            </div>
+
+            <div className="pt-1 border-t border-white/10 flex items-center justify-between text-xs font-mono-tabular">
+              <span className="text-slate-400">TIME</span>
+              <span className="text-white font-bold">{formatTime(hud.elapsedSec)}</span>
+            </div>
+            {hud.bestLapSec !== null && (
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                <span className="text-slate-400">BEST LAP</span>
+                <span className="text-emerald-400">{formatTime(hud.bestLapSec)}</span>
+              </div>
+            )}
+            {hud.targetDrift !== undefined && (
+              <div className="flex items-center justify-between text-xs font-mono-tabular pt-1 border-t border-white/10">
+                <span className="text-slate-400">DRIFT</span>
+                <span className="text-emerald-400 font-bold">
+                  {(hud.driftScore + hud.activeDriftPoints).toLocaleString()} / {hud.targetDrift.toLocaleString()}
+                </span>
+              </div>
+            )}
+            {hud.targetTimeSec !== undefined && (
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                <span className="text-slate-400">TARGET</span>
+                <span className="text-amber-400 font-bold">{formatTime(hud.targetTimeSec)}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Top-Center: Countdown & Event Banners */}
+          <div className="flex flex-col items-center justify-center pt-2">
+            {hud.countdown > 0 && (
+              <div className="font-display text-7xl sm:text-8xl font-extrabold text-amber-400 drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
+                {hud.countdown}
+              </div>
+            )}
+            {hud.countdown === 0 && hud.activeBanner && (
+              <div className="px-5 py-2 rounded-lg bg-[#0B0D11]/85 border border-amber-500/50 font-display text-2xl sm:text-3xl font-extrabold text-white tracking-wider">
+                {hud.activeBanner}
+              </div>
+            )}
+          </div>
+
+          {/* Top-Right: Minimap & Pause Button */}
+          <div className="flex items-start gap-3">
+            {save.settings.minimapVisible && minimapData && (
+              <div className="hidden sm:block bg-[#0B0D11]/80 backdrop-blur-md border border-white/10 rounded-xl p-1.5">
+                <svg width={minimapData.size} height={minimapData.size} viewBox={`0 0 ${minimapData.size} ${minimapData.size}`}>
+                  <path d={minimapData.d} fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="5" strokeLinejoin="round" />
+                  {minimapData.dots.map(
+                    (dot, idx) =>
+                      !dot.eliminated && (
+                        <circle
+                          key={idx}
+                          cx={dot.px}
+                          cy={dot.py}
+                          r={dot.isPlayer ? 4.5 : 3.2}
+                          fill={dot.color}
+                          stroke="#0B0D11"
+                          strokeWidth="1.2"
+                        />
+                      )
+                  )}
+                </svg>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={togglePause}
+              className="pointer-events-auto p-3 rounded-xl bg-[#0B0D11]/85 hover:bg-[#191E2A] border border-white/15 text-white cursor-pointer"
+              aria-label="Pause Race"
+            >
+              <Pause className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom HUD: Live Drift Counter (Left) & Speedometer / Nitro / Durability (Right) */}
+      {hud && !result && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-4 sm:p-5 flex items-end justify-between gap-4">
+          {/* Bottom-Left: Active Drift / Near Miss */}
+          <div className={showTouchControls ? 'mb-36 sm:mb-40' : ''}>
+            {(hud.activeDriftPoints > 25 || hud.driftScore > 0) && (
+              <div className="bg-[#0B0D11]/80 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2.5 space-y-0.5">
+                <div className="text-[11px] text-slate-400 font-mono-tabular">
+                  TOTAL DRIFT: <span className="text-white font-bold">{hud.driftScore.toLocaleString()}</span>
+                </div>
+                {hud.activeDriftPoints > 25 && (
+                  <div className="font-display text-2xl font-extrabold text-emerald-400 font-mono-tabular">
+                    +{hud.activeDriftPoints.toLocaleString()} <span className="text-amber-400">×{hud.driftMultiplier}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom-Right: Tachometer, Speed, Nitro & Durability */}
+          <div className={`${showTouchControls ? 'mb-36 sm:mb-40' : ''} bg-[#0B0D11]/82 backdrop-blur-md border border-white/10 rounded-xl px-5 py-3.5 min-w-[235px] space-y-2.5`}>
+            <div className="flex items-baseline justify-between gap-4">
+              <div>
+                <span className="font-display text-5xl font-extrabold text-white font-mono-tabular leading-none">
+                  {hud.speedKmh}
+                </span>
+                <span className="text-xs text-slate-400 ml-1.5">KM/H</span>
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] text-slate-400">GEAR</div>
+                <div className="font-display text-2xl font-bold text-amber-400 font-mono-tabular leading-none">
+                  G{hud.gear}
+                </div>
+              </div>
+            </div>
+
+            {/* RPM Bar */}
+            <div className="space-y-1">
+              <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-75 ${hud.rpmNorm > 0.86 ? 'bg-red-500' : 'bg-amber-400'}`}
+                  style={{ width: `${Math.round(hud.rpmNorm * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Nitro & Durability */}
+            <div className="grid grid-cols-2 gap-3 pt-0.5 text-[10px] font-mono-tabular">
+              <div>
+                <div className="flex justify-between text-slate-400 mb-1">
+                  <span>NITRO</span>
+                  <span className={hud.nitroActive ? 'text-sky-400 font-bold' : 'text-slate-300'}>
+                    {Math.round(hud.nitroNorm * 100)}%
+                  </span>
+                </div>
+                <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-75 ${hud.nitroActive ? 'bg-sky-400' : 'bg-sky-500/80'}`}
+                    style={{ width: `${Math.round(hud.nitroNorm * 100)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-slate-400 mb-1">
+                  <span>CHASSIS</span>
+                  <span className={hud.durabilityNorm < 0.35 ? 'text-red-400 font-bold' : 'text-slate-300'}>
+                    {Math.round(hud.durabilityNorm * 100)}%
+                  </span>
+                </div>
+                <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-100 ${hud.durabilityNorm < 0.35 ? 'bg-red-500' : 'bg-emerald-500'}`}
+                    style={{ width: `${Math.round(hud.durabilityNorm * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Responsive Mobile Touch Controls */}
+      {showTouchControls && !paused && !result && (
+        <div className="absolute inset-x-0 bottom-0 p-4 flex items-end justify-between pointer-events-none z-20">
+          {/* Left Side: Steer Left / Right */}
+          <div className="flex items-center gap-3 pointer-events-auto">
+            <button
+              type="button"
+              onPointerDown={() => setTouchKey('left', true)}
+              onPointerUp={() => setTouchKey('left', false)}
+              onPointerCancel={() => setTouchKey('left', false)}
+              onPointerLeave={() => setTouchKey('left', false)}
+              className="w-16 h-16 rounded-2xl bg-[#0B0D11]/75 active:bg-amber-500 active:text-black border border-white/20 text-white font-display text-2xl font-bold flex items-center justify-center touch-none"
+            >
+              ◀
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => setTouchKey('right', true)}
+              onPointerUp={() => setTouchKey('right', false)}
+              onPointerCancel={() => setTouchKey('right', false)}
+              onPointerLeave={() => setTouchKey('right', false)}
+              className="w-16 h-16 rounded-2xl bg-[#0B0D11]/75 active:bg-amber-500 active:text-black border border-white/20 text-white font-display text-2xl font-bold flex items-center justify-center touch-none"
+            >
+              ▶
+            </button>
+          </div>
+
+          {/* Right Side: Drift, Nitro, Brake, Gas */}
+          <div className="grid grid-cols-2 gap-2.5 pointer-events-auto">
+            <button
+              type="button"
+              onPointerDown={() => setTouchKey('drift', true)}
+              onPointerUp={() => setTouchKey('drift', false)}
+              onPointerCancel={() => setTouchKey('drift', false)}
+              onPointerLeave={() => setTouchKey('drift', false)}
+              className="w-16 h-12 rounded-xl bg-[#0B0D11]/75 active:bg-emerald-500 active:text-black border border-white/20 text-white text-xs font-bold touch-none"
+            >
+              DRIFT
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => setTouchKey('nitro', true)}
+              onPointerUp={() => setTouchKey('nitro', false)}
+              onPointerCancel={() => setTouchKey('nitro', false)}
+              onPointerLeave={() => setTouchKey('nitro', false)}
+              className="w-16 h-12 rounded-xl bg-sky-500/25 active:bg-sky-400 active:text-black border border-sky-400/50 text-sky-300 text-xs font-bold touch-none"
+            >
+              NITRO
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => setTouchKey('brake', true)}
+              onPointerUp={() => setTouchKey('brake', false)}
+              onPointerCancel={() => setTouchKey('brake', false)}
+              onPointerLeave={() => setTouchKey('brake', false)}
+              className="w-16 h-14 rounded-xl bg-red-500/25 active:bg-red-500 active:text-white border border-red-400/40 text-red-200 text-xs font-bold touch-none"
+            >
+              BRAKE
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => setTouchKey('throttle', true)}
+              onPointerUp={() => setTouchKey('throttle', false)}
+              onPointerCancel={() => setTouchKey('throttle', false)}
+              onPointerLeave={() => setTouchKey('throttle', false)}
+              className="w-16 h-14 rounded-xl bg-amber-500/30 active:bg-amber-500 active:text-black border border-amber-400/60 text-amber-300 text-xs font-bold touch-none"
+            >
+              GAS
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pause Overlay */}
+      {paused && !result && (
+        <div className="absolute inset-0 z-30 bg-[#0B0D11]/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#131720] border border-white/10 rounded-xl p-6 space-y-5">
+            <div>
+              <p className="text-xs text-amber-400">{env.name}</p>
+              <h2 className="font-display text-3xl font-extrabold text-white">Race Paused</h2>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={togglePause}
+                className="w-full py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Resume Race</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRestart}
+                className="w-full py-3 rounded-lg bg-[#1A202C] hover:bg-[#232B3A] text-white font-semibold text-sm border border-white/10 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Restart</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  onExitToHub();
+                }}
+                className="w-full py-3 rounded-lg bg-transparent hover:bg-white/5 text-slate-300 font-semibold text-sm border border-white/10 cursor-pointer"
+              >
+                Quit to Hub
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Race Results Screen */}
+      {result && (
+        <div className="absolute inset-0 z-40 bg-[#0B0D11]/88 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-lg bg-[#131720] border border-white/10 rounded-xl p-6 sm:p-7 space-y-5 my-auto">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-medium text-amber-400">
+                  {env.name} · {config.mode.replace('_', ' ').toUpperCase()}
+                </p>
+                <h2 className="font-display text-4xl font-extrabold text-white mt-0.5">
+                  {result.eliminated
+                    ? 'Eliminated'
+                    : result.won
+                      ? 'Victory'
+                      : `Finished P${result.position}`}
+                </h2>
+              </div>
+              {result.won && <Trophy className="w-10 h-10 text-amber-400 shrink-0" />}
+            </div>
+
+            {result.trophyAwarded && (
+              <div className="p-3.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-xs font-semibold text-amber-300">
+                Championship Complete! Trophy Awarded: {result.trophyAwarded}
+              </div>
+            )}
+
+            {/* Telemetry Summary */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#0B0D11] p-4 rounded-lg border border-white/8 text-center">
+              <div>
+                <div className="text-[11px] text-slate-400">Total Time</div>
+                <div className="font-mono-tabular font-bold text-sm text-white mt-0.5">
+                  {formatTime(result.totalTimeSec)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Top Speed</div>
+                <div className="font-mono-tabular font-bold text-sm text-white mt-0.5">{result.topSpeedKmh} km/h</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Drift Score</div>
+                <div className="font-mono-tabular font-bold text-sm text-emerald-400 mt-0.5">
+                  {result.driftScore.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">
+                  {result.medal && result.medal !== 'None' ? 'Medal' : 'Near Misses'}
+                </div>
+                <div className="font-mono-tabular font-bold text-sm text-amber-400 mt-0.5">
+                  {result.medal && result.medal !== 'None' ? result.medal : result.nearMisses}
+                </div>
+              </div>
+            </div>
+
+            {/* Earnings Breakdown */}
+            <div className="space-y-2 border-t border-white/10 pt-4">
+              {result.bonusReasons.map((b) => (
+                <div key={b.label} className="flex items-center justify-between text-xs">
+                  <span className="text-slate-300">{b.label}</span>
+                  <span className="font-mono-tabular text-emerald-400 font-semibold">+${b.amount.toLocaleString()}</span>
+                </div>
+              ))}
+              <div className="flex items-center justify-between text-sm font-bold pt-2 border-t border-white/10">
+                <span className="text-white">Total Rewards</span>
+                <span className="font-mono-tabular text-emerald-400">
+                  +${result.cashEarned.toLocaleString()} · +{result.repEarned} REP
+                </span>
+              </div>
+            </div>
+
+            {/* Action Buttons */}
+            <div className="flex flex-wrap gap-3 pt-1">
+              {championshipNextConfig ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick(780);
+                    onNextChampionshipRound(championshipNextConfig);
+                  }}
+                  className="flex-1 py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer whitespace-nowrap"
+                >
+                  Next Championship Race ({(config.championshipRoundIndex ?? 0) + 2}/3)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  className="flex-1 py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer whitespace-nowrap"
+                >
+                  Race Again
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  onExitToHub();
+                }}
+                className="flex-1 py-3 px-4 rounded-lg bg-[#1A202C] hover:bg-[#232B3A] text-white font-semibold text-sm border border-white/10 cursor-pointer whitespace-nowrap"
+              >
+                Return to Hub
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,1893 @@
+import { soundEngine } from '../audio/soundEngine';
+import { CARS, computeEffectiveStats, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars';
+import { ENVIRONMENTS } from '../data/environments';
+import { RIVALS } from '../data/rivals';
+import {
+  CarCustomization,
+  CarDefinition,
+  CarStats,
+  EnvironmentDefinition,
+  GameSettings,
+  PlayerSaveData,
+  RaceConfig,
+  RaceResult,
+  RivalStyle,
+} from '../types/game';
+import { drawDetailedCar } from './carRenderer';
+import { BuiltTrack, buildTrack, findClosestSample, SceneryProp } from './trackGeometry';
+
+export interface TouchInputState {
+  throttle: boolean;
+  brake: boolean;
+  left: boolean;
+  right: boolean;
+  drift: boolean;
+  nitro: boolean;
+}
+
+export interface HudSnapshot {
+  countdown: number; // >0 means counting down (3,2,1), 0 means GO/racing
+  countdownLabel: string;
+  speedKmh: number;
+  maxSpeedKmh: number;
+  gear: number;
+  rpmNorm: number; // 0..1
+  nitroNorm: number; // 0..1
+  nitroActive: boolean;
+  durabilityNorm: number; // 0..1
+  position: number;
+  totalRacers: number;
+  lap: number;
+  totalLaps: number;
+  elapsedSec: number;
+  currentLapSec: number;
+  bestLapSec: number | null;
+  driftScore: number;
+  activeDriftPoints: number;
+  driftMultiplier: number;
+  isDrifting: boolean;
+  nearMisses: number;
+  overtakes: number;
+  activeBanner: string | null;
+  racersMinimap: { x: number; y: number; isPlayer: boolean; color: string; eliminated: boolean }[];
+  trackBounds: { minX: number; minY: number; maxX: number; maxY: number };
+  trackPath: { x: number; y: number }[];
+  racerStandings: { name: string; isPlayer: boolean; color: string; eliminated: boolean; progress: number }[];
+  targetDrift?: number;
+  targetTimeSec?: number;
+}
+
+interface RacerEntity {
+  id: string;
+  name: string;
+  isPlayer: boolean;
+  car: CarDefinition;
+  custom: CarCustomization;
+  stats: CarStats;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  steerAngle: number;
+  wheelSpin: number;
+  nitro: number;
+  maxNitro: number;
+  nitroActive: boolean;
+  durability: number;
+  maxDurability: number;
+  sampleIdx: number;
+  lap: number;
+  progressDist: number; // total unwrapped distance along track
+  finished: boolean;
+  finishTime: number;
+  eliminated: boolean;
+  laneOffset: number;
+  aiStyle: RivalStyle;
+  aiSkill: number;
+  aiTargetLane: number;
+  aiLaneTimer: number;
+  braking: boolean;
+  reversing: boolean;
+  drifting: boolean;
+  slipAngle: number;
+}
+
+interface TrafficEntity {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  sampleIdx: number;
+  laneOffset: number;
+  targetSpeed: number;
+  length: number;
+  width: number;
+  color: string;
+  kind: 'sedan' | 'taxi' | 'van' | 'truck';
+  nearMissedCooldown: number;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  grow: number;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  kind: 'smoke' | 'spark' | 'spray' | 'dust';
+}
+
+interface SkidMark {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  alpha: number;
+  width: number;
+}
+
+interface FloatingPopup {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export class RaceEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private config: RaceConfig;
+  private save: PlayerSaveData;
+  private settings: GameSettings;
+  private env: EnvironmentDefinition;
+  private track: BuiltTrack;
+
+  private racers: RacerEntity[] = [];
+  private traffic: TrafficEntity[] = [];
+  private particles: Particle[] = [];
+  private skids: SkidMark[] = [];
+  private popups: FloatingPopup[] = [];
+
+  private keys = new Set<string>();
+  public touchInput: TouchInputState = {
+    throttle: false,
+    brake: false,
+    left: false,
+    right: false,
+    drift: false,
+    nitro: false,
+  };
+
+  private rafId = 0;
+  private lastTimestamp = 0;
+  private paused = false;
+  private destroyed = false;
+  private raceStarted = false;
+  private countdownTimer = 3.4;
+  private lastBeepSec = 4;
+  private elapsedSec = 0;
+  private lapStartSec = 0;
+  private bestLapSec: number | null = null;
+  private prevPlayerPos = 1;
+
+  private totalDriftScore = 0;
+  private activeDriftPoints = 0;
+  private driftMultiplier = 1;
+  private driftHoldTimer = 0;
+  private nearMisses = 0;
+  private overtakes = 0;
+  private topSpeedKmh = 0;
+  private distanceMeters = 0;
+  private eliminationLapCursor = 1;
+  private activeBanner: string | null = null;
+  private bannerTimer = 0;
+
+  private camX = 0;
+  private camY = 0;
+  private camZoom = 1;
+  private shakeMag = 0;
+  private hudEmitAccum = 0;
+
+  private onHudUpdate: (hud: HudSnapshot) => void;
+  private onPauseToggle: () => void;
+  private onFinish: (result: RaceResult) => void;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    config: RaceConfig,
+    save: PlayerSaveData,
+    callbacks: {
+      onHudUpdate: (hud: HudSnapshot) => void;
+      onPauseToggle: () => void;
+      onFinish: (result: RaceResult) => void;
+    }
+  ) {
+    this.canvas = canvas;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Canvas 2D unavailable');
+    this.ctx = context;
+    this.config = config;
+    this.save = save;
+    this.settings = save.settings;
+    this.onHudUpdate = callbacks.onHudUpdate;
+    this.onPauseToggle = callbacks.onPauseToggle;
+    this.onFinish = callbacks.onFinish;
+
+    this.env = ENVIRONMENTS.find((e) => e.id === config.environmentId) || ENVIRONMENTS[0];
+    this.track = buildTrack(this.env);
+
+    this.initRacers();
+    this.initTraffic();
+    this.bindEvents();
+
+    const player = this.racers[0];
+    this.camX = player.x;
+    this.camY = player.y;
+
+    soundEngine.setVolumes(this.settings.masterVolume, this.settings.sfxVolume, this.settings.musicVolume);
+    soundEngine.startEngineLoop(player.car.engineProfile);
+    soundEngine.startRaceMusic();
+  }
+
+  private initRacers(): void {
+    const owned = this.save.ownedCars[this.save.activeCarId];
+    const playerCar = CARS.find((c) => c.id === this.save.activeCarId) || CARS[0];
+    const playerStats = computeEffectiveStats(playerCar, owned ? owned.upgrades : DEFAULT_UPGRADES);
+    const playerCustom = owned ? owned.customization : createDefaultCustomization(playerCar);
+
+    const startSamples = this.track.samples;
+    const n = startSamples.length;
+
+    const makeRacer = (
+      id: string,
+      name: string,
+      isPlayer: boolean,
+      car: CarDefinition,
+      custom: CarCustomization,
+      stats: CarStats,
+      gridIndex: number,
+      aiStyle: RivalStyle,
+      aiSkill: number
+    ): RacerEntity => {
+      const backSamples = Math.floor(gridIndex / 2) * 5 + 3;
+      const idx = ((n - backSamples) % n + n) % n;
+      const s = startSamples[idx];
+      const lateralSign = gridIndex % 2 === 0 ? -1 : 1;
+      const laneOffset = lateralSign * (this.track.roadWidth * 0.18);
+      const maxNitro = 70 + stats.nitroCapacity * 0.8;
+      const maxDur = 80 + stats.durability * 0.8;
+
+      return {
+        id,
+        name,
+        isPlayer,
+        car,
+        custom,
+        stats,
+        x: s.x + s.nx * laneOffset,
+        y: s.y + s.ny * laneOffset,
+        vx: 0,
+        vy: 0,
+        angle: Math.atan2(s.ty, s.tx),
+        steerAngle: 0,
+        wheelSpin: 0,
+        nitro: maxNitro,
+        maxNitro,
+        nitroActive: false,
+        durability: maxDur,
+        maxDurability: maxDur,
+        sampleIdx: idx,
+        lap: 1,
+        progressDist: -backSamples * (this.track.totalLength / n),
+        finished: false,
+        finishTime: 0,
+        eliminated: false,
+        laneOffset,
+        aiStyle,
+        aiSkill,
+        aiTargetLane: laneOffset,
+        aiLaneTimer: 1.5 + Math.random() * 2,
+        braking: false,
+        reversing: false,
+        drifting: false,
+        slipAngle: 0,
+      };
+    };
+
+    const player = makeRacer(
+      'player',
+      'You',
+      true,
+      playerCar,
+      playerCustom,
+      playerStats,
+      0,
+      'precision',
+      1
+    );
+    this.racers.push(player);
+
+    const isSoloMode =
+      this.config.mode === 'time_trial' ||
+      this.config.mode === 'drift_challenge' ||
+      this.config.mode === 'traffic_challenge';
+
+    if (isSoloMode) return;
+
+    const diffBase =
+      this.config.difficulty === 'Rookie'
+        ? 0.78
+        : this.config.difficulty === 'Pro'
+          ? 0.87
+          : this.config.difficulty === 'Elite'
+            ? 0.95
+            : 1.03;
+
+    if (this.config.mode === 'rival_battle') {
+      const rival = RIVALS.find((r) => r.id === this.config.rivalId) || RIVALS[0];
+      const rCar = CARS.find((c) => c.id === rival.carId) || CARS[2];
+      const rUpgrades = {
+        engine: Math.min(5, rival.tier),
+        turbo: Math.min(5, rival.tier),
+        tires: Math.min(5, rival.tier),
+        suspension: Math.min(5, rival.tier - 1),
+        brakes: Math.min(5, rival.tier),
+        transmission: Math.min(5, rival.tier - 1),
+        nitro: Math.min(5, rival.tier),
+      };
+      const rStats = computeEffectiveStats(rCar, rUpgrades);
+      const rCustom: CarCustomization = {
+        ...createDefaultCustomization(rCar),
+        paintColor: rival.carColor,
+        neonColor: rival.carNeon,
+        spoiler: 'gt_wing',
+        bodyKit: 'widebody',
+        decal: 'side_slash',
+        decalColor: '#F59E0B',
+      };
+      this.racers.push(
+        makeRacer(rival.id, `${rival.name} "${rival.nickname}"`, false, rCar, rCustom, rStats, 1, rival.style, rival.difficulty)
+      );
+      return;
+    }
+
+    // Multi-car field (Quick Race, Career, Championship, Elimination)
+    const count = this.config.mode === 'elimination' ? 4 : 5;
+    const aiNames = ['K. Sato', 'M. Cruz', 'J. Mercer', 'A. Novak', 'R. Sterling'];
+    const aiColors = ['#38BDF8', '#10B981', '#F97316', '#A855F7', '#E11D48'];
+    const aiStyles: RivalStyle[] = ['precision', 'aggressive', 'drift_master', 'speed_demon', 'heavy_blocker'];
+
+    const playerPower = playerStats.maxSpeed + playerStats.acceleration;
+    const eligibleCars = CARS.filter((c) => {
+      const p = c.baseStats.maxSpeed + c.baseStats.acceleration;
+      return p >= playerPower * 0.72 && p <= playerPower * 1.15;
+    });
+    const pool = eligibleCars.length >= 2 ? eligibleCars : CARS.slice(0, 5);
+
+    for (let i = 0; i < count; i++) {
+      const car = pool[(i + 1) % pool.length];
+      const upgLvl = this.config.difficulty === 'Rookie' ? 1 : this.config.difficulty === 'Pro' ? 2 : this.config.difficulty === 'Elite' ? 4 : 5;
+      const rStats = computeEffectiveStats(car, {
+        engine: upgLvl,
+        turbo: upgLvl,
+        tires: upgLvl,
+        suspension: upgLvl,
+        brakes: upgLvl,
+        transmission: upgLvl,
+        nitro: upgLvl,
+      });
+      const rCustom: CarCustomization = {
+        ...createDefaultCustomization(car),
+        paintColor: aiColors[i % aiColors.length],
+        spoiler: i % 2 === 0 ? 'street_lip' : 'gt_wing',
+        decal: i % 2 === 0 ? 'twin_stripes' : 'none',
+      };
+      const skillVariance = diffBase + (i === 0 ? 0.04 : -i * 0.025);
+      this.racers.push(
+        makeRacer(
+          `ai_${i}`,
+          aiNames[i % aiNames.length],
+          false,
+          car,
+          rCustom,
+          rStats,
+          i + 1,
+          aiStyles[i % aiStyles.length],
+          skillVariance
+        )
+      );
+    }
+  }
+
+  private initTraffic(): void {
+    if (this.config.mode === 'time_trial' || this.config.mode === 'drift_challenge') return;
+    let density = this.env.trafficDensity;
+    if (this.config.mode === 'traffic_challenge') density = 0.95;
+
+    const count = Math.round(density * 24);
+    const samples = this.track.samples;
+    const kinds: TrafficEntity['kind'][] = ['sedan', 'sedan', 'taxi', 'van', 'truck'];
+    const colors = ['#64748B', '#475569', '#D97706', '#94A3B8', '#334155', '#E5E7EB'];
+
+    for (let i = 0; i < count; i++) {
+      // Avoid spawning right on start grid
+      const idx = Math.floor(((i + 1) / (count + 2)) * (samples.length - 40)) + 20;
+      const s = samples[idx];
+      const kind = kinds[i % kinds.length];
+      const sameDir = i % 3 !== 0; // 2/3 same direction, 1/3 oncoming
+      const laneMag = this.track.roadWidth * (this.env.lanes >= 4 ? (i % 2 === 0 ? 0.14 : 0.34) : 0.24);
+      const laneOffset = sameDir ? laneMag : -laneMag;
+      const angle = Math.atan2(s.ty, s.tx) + (sameDir ? 0 : Math.PI);
+
+      this.traffic.push({
+        x: s.x + s.nx * laneOffset,
+        y: s.y + s.ny * laneOffset,
+        vx: 0,
+        vy: 0,
+        angle,
+        sampleIdx: idx,
+        laneOffset,
+        targetSpeed: kind === 'truck' ? 150 : kind === 'van' ? 185 : 220,
+        length: kind === 'truck' ? 105 : kind === 'van' ? 76 : 66,
+        width: kind === 'truck' ? 38 : 32,
+        color: kind === 'taxi' ? '#FBBF24' : colors[i % colors.length],
+        kind,
+        nearMissedCooldown: 0,
+      });
+    }
+  }
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    const k = e.key.toLowerCase();
+    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) {
+      e.preventDefault();
+    }
+    this.keys.add(k);
+    if ((k === 'escape' || k === 'p') && !this.destroyed) {
+      this.onPauseToggle();
+    }
+    if (k === 'r' && this.raceStarted && !this.paused) {
+      this.recoverPlayerToTrack();
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.key.toLowerCase());
+  };
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+  }
+
+  public start(): void {
+    this.lastTimestamp = performance.now();
+    const loop = (now: number) => {
+      if (this.destroyed) return;
+      const rawDt = (now - this.lastTimestamp) / 1000;
+      this.lastTimestamp = now;
+      const dt = Math.min(0.05, Math.max(0.001, rawDt));
+
+      if (!this.paused) {
+        this.update(dt);
+      }
+      this.render();
+      this.rafId = requestAnimationFrame(loop);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  public setPaused(p: boolean): void {
+    this.paused = p;
+    if (p) {
+      soundEngine.updateEngine(0.1, this.racers[0].car.engineProfile, 0, false, false);
+    }
+  }
+
+  public destroy(): void {
+    this.destroyed = true;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    soundEngine.stopEngineLoop();
+    soundEngine.stopRaceMusic();
+  }
+
+  private recoverPlayerToTrack(): void {
+    const p = this.racers[0];
+    const s = this.track.samples[p.sampleIdx];
+    p.x = s.x;
+    p.y = s.y;
+    p.vx *= 0.2;
+    p.vy *= 0.2;
+    p.angle = Math.atan2(s.ty, s.tx);
+    this.showBanner('RECOVERED TO TRACK');
+  }
+
+  private showBanner(msg: string): void {
+    this.activeBanner = msg;
+    this.bannerTimer = 2.0;
+  }
+
+  private update(dt: number): void {
+    // Countdown logic
+    if (!this.raceStarted) {
+      this.countdownTimer -= dt;
+      const secCeil = Math.ceil(this.countdownTimer);
+      if (secCeil < this.lastBeepSec && secCeil >= 1 && secCeil <= 3) {
+        this.lastBeepSec = secCeil;
+        soundEngine.playCountdownBeep(false);
+      }
+      if (this.countdownTimer <= 0) {
+        this.raceStarted = true;
+        soundEngine.playCountdownBeep(true);
+        this.showBanner('GO!');
+      } else {
+        // Allow revving engine on grid
+        const throttle = this.keys.has('w') || this.keys.has('arrowup') || this.touchInput.throttle;
+        soundEngine.updateEngine(throttle ? 0.72 : 0.15, this.racers[0].car.engineProfile, 0, false, throttle);
+        this.emitHud(dt);
+        return;
+      }
+    }
+
+    this.elapsedSec += dt;
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= dt;
+      if (this.bannerTimer <= 0) this.activeBanner = null;
+    }
+
+    // Update all racers
+    for (const r of this.racers) {
+      if (r.eliminated || r.finished) {
+        r.vx *= 0.96;
+        r.vy *= 0.96;
+        r.x += r.vx * dt;
+        r.y += r.vy * dt;
+        continue;
+      }
+      if (r.isPlayer) {
+        this.updatePlayerPhysics(r, dt);
+      } else {
+        this.updateAiPhysics(r, dt);
+      }
+    }
+
+    // Update traffic
+    this.updateTraffic(dt);
+
+    // Collisions: Racer vs Racer & Racer vs Traffic
+    this.handleCollisions(dt);
+
+    // Check positions, overtakes, elimination & finish
+    this.updateRaceStandings();
+
+    // Update particles & skids
+    this.updateParticles(dt);
+
+    // Smooth camera follow with velocity look-ahead
+    const player = this.racers[0];
+    const speed = Math.hypot(player.vx, player.vy);
+    const lookAhead = Math.min(130, speed * 0.22);
+    const targetCamX = player.x + Math.cos(player.angle) * lookAhead;
+    const targetCamY = player.y + Math.sin(player.angle) * lookAhead;
+    this.camX += (targetCamX - this.camX) * Math.min(1, dt * 8.5);
+    this.camY += (targetCamY - this.camY) * Math.min(1, dt * 8.5);
+
+    const targetZoom = player.nitroActive ? 0.86 : Math.max(0.88, 1.05 - (speed / 720) * 0.16);
+    this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 4);
+
+    if (this.shakeMag > 0) {
+      this.shakeMag = Math.max(0, this.shakeMag - dt * 28);
+    }
+
+    this.emitHud(dt);
+  }
+
+  private updatePlayerPhysics(r: RacerEntity, dt: number): void {
+    const throttle = this.keys.has('w') || this.keys.has('arrowup') || this.touchInput.throttle;
+    const brake = this.keys.has('s') || this.keys.has('arrowdown') || this.touchInput.brake;
+    const steerLeft = this.keys.has('a') || this.keys.has('arrowleft') || this.touchInput.left;
+    const steerRight = this.keys.has('d') || this.keys.has('arrowright') || this.touchInput.right;
+    const handbrake = this.keys.has(' ') || this.touchInput.drift;
+    const wantNitro = this.keys.has('shift') || this.keys.has('n') || this.touchInput.nitro;
+
+    const steerInput = (steerRight ? 1 : 0) - (steerLeft ? 1 : 0);
+    this.stepCarPhysics(r, dt, throttle, brake, steerInput, handbrake, wantNitro);
+
+    const speed = Math.hypot(r.vx, r.vy);
+    const speedKmh = Math.round(speed * 0.44);
+    if (speedKmh > this.topSpeedKmh) this.topSpeedKmh = speedKmh;
+    this.distanceMeters += speed * dt * 0.12;
+
+    // Drift scoring
+    if (r.drifting && speed > 140) {
+      this.driftHoldTimer += dt;
+      this.driftMultiplier = Math.min(5, 1 + Math.floor(this.driftHoldTimer / 1.4));
+      this.activeDriftPoints += dt * 420 * (0.5 + Math.abs(r.slipAngle) * 1.4) * this.driftMultiplier;
+      r.nitro = Math.min(r.maxNitro, r.nitro + dt * 7.5);
+    } else if (this.activeDriftPoints > 0) {
+      const banked = Math.round(this.activeDriftPoints);
+      if (banked >= 50) {
+        this.totalDriftScore += banked;
+        this.popups.push({
+          x: r.x,
+          y: r.y - 36,
+          text: `DRIFT +${banked}`,
+          color: '#10B981',
+          life: 1.2,
+          maxLife: 1.2,
+        });
+      }
+      this.activeDriftPoints = 0;
+      this.driftHoldTimer = 0;
+      this.driftMultiplier = 1;
+    }
+
+    // Audio telemetry
+    const maxPxSpeed = 370 + r.stats.maxSpeed * 3.1;
+    const speedRatio = Math.min(1, speed / maxPxSpeed);
+    const gear = Math.min(6, Math.max(1, Math.floor(speedRatio * 5.8) + 1));
+    const rpmInGear = ((speedRatio * 5.8) % 1) * 0.65 + 0.35;
+    soundEngine.updateEngine(
+      rpmInGear,
+      r.car.engineProfile,
+      r.drifting ? Math.min(1, Math.abs(r.slipAngle) * 1.8) : 0,
+      r.nitroActive,
+      throttle
+    );
+  }
+
+  private updateAiPhysics(r: RacerEntity, dt: number): void {
+    const samples = this.track.samples;
+    const n = samples.length;
+
+    r.aiLaneTimer -= dt;
+    if (r.aiLaneTimer <= 0) {
+      r.aiLaneTimer = 1.6 + Math.random() * 2.4;
+      const spread = this.track.roadWidth * 0.3;
+      r.aiTargetLane = (Math.random() - 0.5) * 2 * spread;
+      // Aggressive blocker drifts toward player's lane if behind/nearby
+      if (r.aiStyle === 'heavy_blocker' || r.aiStyle === 'aggressive') {
+        const player = this.racers[0];
+        if (Math.abs(player.progressDist - r.progressDist) < 260) {
+          r.aiTargetLane = Math.max(-spread, Math.min(spread, player.laneOffset));
+        }
+      }
+    }
+
+    // Look ahead along spline
+    const lookIdx = (r.sampleIdx + 14) % n;
+    const farIdx = (r.sampleIdx + 28) % n;
+    const targetSample = samples[lookIdx];
+    const farSample = samples[farIdx];
+
+    // Check traffic directly ahead to weave
+    let avoidOffset = 0;
+    for (const t of this.traffic) {
+      const dx = t.x - r.x;
+      const dy = t.y - r.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 220) {
+        const fwdDot = dx * Math.cos(r.angle) + dy * Math.sin(r.angle);
+        if (fwdDot > 20) {
+          const latDot = -dx * Math.sin(r.angle) + dy * Math.cos(r.angle);
+          if (Math.abs(latDot) < 42) {
+            avoidOffset = latDot >= 0 ? -65 : 65;
+          }
+        }
+      }
+    }
+
+    const tx = targetSample.x + targetSample.nx * (r.aiTargetLane + avoidOffset);
+    const ty = targetSample.y + targetSample.ny * (r.aiTargetLane + avoidOffset);
+
+    const desiredAngle = Math.atan2(ty - r.y, tx - r.x);
+    let angleDiff = desiredAngle - r.angle;
+    while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+    while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+    const steerInput = Math.max(-1, Math.min(1, angleDiff * 2.4));
+
+    // Corner speed prediction
+    const upcomingCurv = Math.max(Math.abs(targetSample.curvature), Math.abs(farSample.curvature));
+    const speed = Math.hypot(r.vx, r.vy);
+    const cornerSpeedCap = upcomingCurv > 0.0022 ? 260 : upcomingCurv > 0.0012 ? 390 : 900;
+
+    // Gentle rubberbanding so races stay exciting without feeling unfair
+    const playerDist = this.racers[0].progressDist;
+    const gap = playerDist - r.progressDist;
+    const rubber = Math.max(0.9, Math.min(1.09, 1 + gap / 4200));
+
+    const throttle = speed < cornerSpeedCap * r.aiSkill * rubber;
+    const brake = speed > cornerSpeedCap * 1.15 && Math.abs(angleDiff) > 0.35;
+    const drift = r.aiStyle === 'drift_master' && Math.abs(angleDiff) > 0.45 && speed > 220;
+    const nitro = upcomingCurv < 0.0008 && Math.abs(angleDiff) < 0.16 && r.nitro > 25 && (gap > 80 || r.aiStyle === 'speed_demon' || r.aiStyle === 'champion');
+
+    this.stepCarPhysics(r, dt, throttle, brake, steerInput, drift, nitro);
+  }
+
+  private stepCarPhysics(
+    r: RacerEntity,
+    dt: number,
+    throttle: boolean,
+    brake: boolean,
+    steerInput: number,
+    handbrake: boolean,
+    wantNitro: boolean
+  ): void {
+    const dmgFactor = r.durability < r.maxDurability * 0.25 ? 0.85 : 1.0;
+    const maxPxSpeed = (370 + r.stats.maxSpeed * 3.1) * dmgFactor * (r.isPlayer ? 1 : r.aiSkill);
+    const accelForce = (360 + r.stats.acceleration * 4.2) * dmgFactor;
+    const brakeForce = 440 + r.stats.braking * 4.6;
+
+    // Nitro
+    if (wantNitro && r.nitro > 4 && throttle) {
+      r.nitroActive = true;
+      r.nitro = Math.max(0, r.nitro - dt * 24);
+    } else {
+      r.nitroActive = false;
+      r.nitro = Math.min(r.maxNitro, r.nitro + dt * 2.2);
+    }
+
+    const fwdX = Math.cos(r.angle);
+    const fwdY = Math.sin(r.angle);
+    const rightX = -fwdY;
+    const rightY = fwdX;
+
+    let fwdSpeed = r.vx * fwdX + r.vy * fwdY;
+    let latSpeed = r.vx * rightX + r.vy * rightY;
+
+    // Check road surface under car
+    const closest = findClosestSample(r.x, r.y, this.track.samples, r.sampleIdx);
+    const prevIdx = r.sampleIdx;
+    r.sampleIdx = closest.index;
+    r.laneOffset = closest.lateral;
+
+    // Track lap progression cleanly across finish line index 0
+    const n = this.track.samples.length;
+    let deltaIdx = r.sampleIdx - prevIdx;
+    if (deltaIdx < -n * 0.5) {
+      deltaIdx += n;
+      r.lap += 1;
+      if (r.isPlayer && r.lap > 1) {
+        const lapDur = this.elapsedSec - this.lapStartSec;
+        this.lapStartSec = this.elapsedSec;
+        if (this.bestLapSec === null || lapDur < this.bestLapSec) {
+          this.bestLapSec = lapDur;
+        }
+      }
+    } else if (deltaIdx > n * 0.5) {
+      deltaIdx -= n;
+      r.lap -= 1;
+    }
+
+    r.progressDist = (r.lap - 1) * this.track.totalLength + this.track.samples[r.sampleIdx].dist;
+
+    const halfRoad = this.track.roadWidth * 0.5;
+    const offRoad = Math.abs(closest.lateral) > halfRoad - 6;
+
+    // Soft barrier containment at outer shoulder
+    const barrierLimit = halfRoad + 24;
+    if (Math.abs(closest.lateral) > barrierLimit) {
+      const s = this.track.samples[r.sampleIdx];
+      const sign = Math.sign(closest.lateral);
+      r.x = s.x + s.nx * sign * barrierLimit;
+      r.y = s.y + s.ny * sign * barrierLimit;
+
+      // Deflect velocity inward & spawn sparks
+      const impact = Math.abs(r.vx * s.nx + r.vy * s.ny);
+      if (impact > 95) {
+        this.spawnSparks(r.x, r.y, Math.min(10, Math.floor(impact / 28)));
+        if (r.isPlayer) {
+          soundEngine.playCollision(Math.min(0.85, impact / 320));
+          if (this.settings.cameraShake) this.shakeMag = Math.min(10, impact / 35);
+          if (this.activeDriftPoints > 120) {
+            this.activeDriftPoints = 0;
+            this.driftHoldTimer = 0;
+            this.popups.push({ x: r.x, y: r.y - 30, text: 'WALL HIT! DRIFT LOST', color: '#EF4444', life: 1.1, maxLife: 1.1 });
+          }
+        }
+      }
+      r.vx *= 0.82;
+      r.vy *= 0.82;
+      const dotN = r.vx * s.nx + r.vy * s.ny;
+      if (dotN * sign > 0) {
+        r.vx -= s.nx * dotN * 1.45;
+        r.vy -= s.ny * dotN * 1.45;
+      }
+      // Re-align slightly toward track tangent
+      const trackAng = Math.atan2(s.ty, s.tx);
+      let diff = trackAng - r.angle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      r.angle += diff * 0.25;
+    }
+
+    // Acceleration / Braking / Reverse
+    r.braking = false;
+    r.reversing = false;
+
+    const topCap = r.nitroActive ? maxPxSpeed * 1.24 : maxPxSpeed;
+    const activeAccel = r.nitroActive ? accelForce * 1.55 : accelForce;
+
+    if (throttle) {
+      const ratio = Math.max(0.15, 1 - Math.max(0, fwdSpeed) / (topCap * 1.05));
+      fwdSpeed += activeAccel * ratio * dt;
+    }
+    if (brake) {
+      if (fwdSpeed > 25) {
+        fwdSpeed -= brakeForce * dt;
+        r.braking = true;
+      } else {
+        fwdSpeed = Math.max(-165, fwdSpeed - accelForce * 0.45 * dt);
+        r.reversing = true;
+      }
+    }
+
+    // Rolling drag + off-road drag
+    const drag = offRoad ? 1.85 : throttle ? 0.35 : 0.85;
+    fwdSpeed *= Math.max(0, 1 - drag * dt);
+    if (fwdSpeed > topCap) {
+      fwdSpeed += (topCap - fwdSpeed) * Math.min(1, dt * 4);
+    }
+
+    // Steering & Drift Physics
+    const speedMag = Math.hypot(fwdSpeed, latSpeed);
+    const turnRateBase = 2.0 + (r.stats.handling / 100) * 1.25;
+    const speedSteerScale = Math.min(1, speedMag / 140) * (1 - Math.min(0.32, (speedMag / 750) * 0.32));
+    const dirSign = fwdSpeed >= -5 ? 1 : -1;
+
+    const targetWheelSteer = steerInput * 0.42;
+    r.steerAngle += (targetWheelSteer - r.steerAngle) * Math.min(1, dt * 14);
+
+    const driftBoostTurn = handbrake ? 1.32 : 1.0;
+    r.angle += steerInput * turnRateBase * speedSteerScale * driftBoostTurn * dirSign * dt;
+
+    // Lateral Grip
+    const surfaceGrip = this.env.gripMultiplier * (offRoad ? 0.68 : 1.0);
+    const baseGrip = (5.2 + (r.stats.handling / 100) * 4.5) * surfaceGrip;
+    const activeGrip = handbrake ? baseGrip * 0.24 : baseGrip;
+    latSpeed *= Math.max(0, 1 - Math.min(0.98, activeGrip * dt));
+
+    const newFwdX = Math.cos(r.angle);
+    const newFwdY = Math.sin(r.angle);
+    const newRightX = -newFwdY;
+    const newRightY = newFwdX;
+
+    r.vx = newFwdX * fwdSpeed + newRightX * latSpeed;
+    r.vy = newFwdY * fwdSpeed + newRightY * latSpeed;
+    r.x += r.vx * dt;
+    r.y += r.vy * dt;
+    r.wheelSpin += fwdSpeed * dt * 0.08;
+
+    // Slip angle & Drift state
+    const velAngle = Math.atan2(r.vy, r.vx);
+    let slip = velAngle - r.angle;
+    while (slip > Math.PI) slip -= Math.PI * 2;
+    while (slip < -Math.PI) slip += Math.PI * 2;
+    r.slipAngle = speedMag > 80 ? slip : 0;
+    r.drifting = speedMag > 135 && (handbrake || Math.abs(r.slipAngle) > 0.22);
+
+    // Emit tire smoke, skidmarks, water spray, gravel dust
+    if (this.settings.particleQuality !== 'low') {
+      const rearX = r.x - newFwdX * (r.car.chassis.length * 0.36);
+      const rearY = r.y - newFwdY * (r.car.chassis.length * 0.36);
+      const halfW = r.car.chassis.width * 0.42;
+
+      if (r.drifting || (r.braking && speedMag > 210)) {
+        for (const side of [-1, 1]) {
+          const wx = rearX + newRightX * halfW * side;
+          const wy = rearY + newRightY * halfW * side;
+          this.skids.push({
+            x1: wx,
+            y1: wy,
+            x2: wx - r.vx * dt * 1.15,
+            y2: wy - r.vy * dt * 1.15,
+            alpha: 0.42,
+            width: 4.5,
+          });
+        }
+        if (this.skids.length > 520) this.skids.splice(0, 20);
+
+        if (Math.random() < (this.settings.particleQuality === 'high' ? 0.75 : 0.4)) {
+          this.particles.push({
+            x: rearX + (Math.random() - 0.5) * 18,
+            y: rearY + (Math.random() - 0.5) * 18,
+            vx: -r.vx * 0.12 + (Math.random() - 0.5) * 28,
+            vy: -r.vy * 0.12 + (Math.random() - 0.5) * 28,
+            size: 6 + Math.random() * 6,
+            grow: 22,
+            alpha: 0.45,
+            life: 0.55,
+            maxLife: 0.55,
+            color: offRoad ? '#A8A29E' : '#E5E7EB',
+            kind: offRoad ? 'dust' : 'smoke',
+          });
+        }
+      } else if (this.env.roadCondition === 'wet' && speedMag > 190 && Math.random() < 0.45) {
+        this.particles.push({
+          x: rearX + (Math.random() - 0.5) * 22,
+          y: rearY + (Math.random() - 0.5) * 22,
+          vx: -r.vx * 0.18 + (Math.random() - 0.5) * 35,
+          vy: -r.vy * 0.18 + (Math.random() - 0.5) * 35,
+          size: 4,
+          grow: 15,
+          alpha: 0.3,
+          life: 0.35,
+          maxLife: 0.35,
+          color: '#BAE6FD',
+          kind: 'spray',
+        });
+      }
+    }
+  }
+
+  private updateTraffic(dt: number): void {
+    const samples = this.track.samples;
+    const n = samples.length;
+    const player = this.racers[0];
+
+    for (const t of this.traffic) {
+      if (t.nearMissedCooldown > 0) t.nearMissedCooldown -= dt;
+
+      const sameDir = t.laneOffset >= 0;
+      const step = sameDir ? 5 : -5;
+      const nextIdx = ((t.sampleIdx + step) % n + n) % n;
+      const s = samples[nextIdx];
+      const tx = s.x + s.nx * t.laneOffset;
+      const ty = s.y + s.ny * t.laneOffset;
+      const desired = Math.atan2(ty - t.y, tx - t.x);
+      let diff = desired - t.angle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+
+      t.angle += diff * Math.min(1, dt * 6);
+      t.vx = Math.cos(t.angle) * t.targetSpeed;
+      t.vy = Math.sin(t.angle) * t.targetSpeed;
+      t.x += t.vx * dt;
+      t.y += t.vy * dt;
+
+      const c = findClosestSample(t.x, t.y, samples, t.sampleIdx);
+      t.sampleIdx = c.index;
+
+      // Near-miss detection for player
+      if (t.nearMissedCooldown <= 0 && !player.finished) {
+        const dist = Math.hypot(player.x - t.x, player.y - t.y);
+        const playerSpd = Math.hypot(player.vx, player.vy);
+        if (dist > 44 && dist < 82 && playerSpd > 240) {
+          t.nearMissedCooldown = 3.0;
+          this.nearMisses += 1;
+          player.nitro = Math.min(player.maxNitro, player.nitro + 12);
+          this.popups.push({
+            x: player.x,
+            y: player.y - 40,
+            text: 'NEAR MISS +NITRO',
+            color: '#F59E0B',
+            life: 1.0,
+            maxLife: 1.0,
+          });
+        }
+      }
+    }
+  }
+
+  private handleCollisions(dt: number): void {
+    // Racer vs Racer
+    for (let i = 0; i < this.racers.length; i++) {
+      for (let j = i + 1; j < this.racers.length; j++) {
+        const a = this.racers[i];
+        const b = this.racers[j];
+        if (a.eliminated || b.eliminated) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = 40;
+        if (dist > 0 && dist < minDist) {
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const overlap = minDist - dist;
+          a.x -= nx * overlap * 0.5;
+          a.y -= ny * overlap * 0.5;
+          b.x += nx * overlap * 0.5;
+          b.y += ny * overlap * 0.5;
+
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const velAlong = rvx * nx + rvy * ny;
+          if (velAlong < 0) {
+            const impulse = -velAlong * 0.85;
+            a.vx -= nx * impulse;
+            a.vy -= ny * impulse;
+            b.vx += nx * impulse;
+            b.vy += ny * impulse;
+
+            const impact = Math.abs(velAlong);
+            if (impact > 55) {
+              this.spawnSparks((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 8);
+              if (a.isPlayer || b.isPlayer) {
+                soundEngine.playCollision(Math.min(1, impact / 250));
+                if (this.settings.cameraShake) this.shakeMag = Math.min(12, impact / 25);
+                const player = a.isPlayer ? a : b;
+                player.durability = Math.max(5, player.durability - impact * 0.04);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Racer vs Traffic
+    for (const r of this.racers) {
+      if (r.eliminated) continue;
+      for (const t of this.traffic) {
+        const dx = r.x - t.x;
+        const dy = r.y - t.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = t.kind === 'truck' ? 46 : 38;
+        if (dist > 0 && dist < minDist) {
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const overlap = minDist - dist;
+          r.x += nx * overlap;
+          r.y += ny * overlap;
+
+          const relSpeed = Math.hypot(r.vx - t.vx, r.vy - t.vy);
+          r.vx = r.vx * 0.45 + nx * Math.max(80, relSpeed * 0.4);
+          r.vy = r.vy * 0.45 + ny * Math.max(80, relSpeed * 0.4);
+          t.x -= nx * overlap * 0.35;
+          t.y -= ny * overlap * 0.35;
+          t.nearMissedCooldown = 2.0;
+
+          if (relSpeed > 65) {
+            this.spawnSparks((r.x + t.x) * 0.5, (r.y + t.y) * 0.5, 11);
+            if (r.isPlayer) {
+              soundEngine.playCollision(Math.min(1, relSpeed / 260));
+              if (this.settings.cameraShake) this.shakeMag = Math.min(14, relSpeed / 22);
+              r.durability = Math.max(5, r.durability - relSpeed * 0.075);
+              if (this.activeDriftPoints > 0) {
+                this.activeDriftPoints = 0;
+                this.driftHoldTimer = 0;
+                this.popups.push({ x: r.x, y: r.y - 30, text: 'CRASH! DRIFT LOST', color: '#EF4444', life: 1.1, maxLife: 1.1 });
+              }
+            }
+          }
+        }
+      }
+      // Passive slight frame recovery? Keep durability persistent as tension mechanic
+      void dt;
+    }
+  }
+
+  private spawnSparks(x: number, y: number, count: number): void {
+    if (this.settings.particleQuality === 'low') return;
+    const actual = this.settings.particleQuality === 'high' ? count : Math.ceil(count * 0.5);
+    for (let i = 0; i < actual; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 90 + Math.random() * 240;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        size: 2.5 + Math.random() * 2,
+        grow: -2,
+        alpha: 1,
+        life: 0.25 + Math.random() * 0.2,
+        maxLife: 0.45,
+        color: Math.random() > 0.3 ? '#FBBF24' : '#F97316',
+        kind: 'spark',
+      });
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.size = Math.max(0.5, p.size + p.grow * dt);
+      p.alpha = Math.max(0, (p.life / p.maxLife) * (p.kind === 'spark' ? 1 : 0.45));
+    }
+
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const pop = this.popups[i];
+      pop.life -= dt;
+      pop.y -= 26 * dt;
+      if (pop.life <= 0) this.popups.splice(i, 1);
+    }
+  }
+
+  private updateRaceStandings(): void {
+    const active = this.racers.filter((r) => !r.eliminated);
+    const sorted = [...active].sort((a, b) => {
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      return b.progressDist - a.progressDist;
+    });
+
+    const player = this.racers[0];
+    const playerPos = sorted.findIndex((r) => r.isPlayer) + 1;
+    if (playerPos < this.prevPlayerPos && this.elapsedSec > 2.5) {
+      this.overtakes += this.prevPlayerPos - playerPos;
+      this.popups.push({
+        x: player.x,
+        y: player.y - 36,
+        text: 'OVERTAKE!',
+        color: '#38BDF8',
+        life: 1.0,
+        maxLife: 1.0,
+      });
+    }
+    this.prevPlayerPos = playerPos;
+
+    // Elimination mode lap check
+    if (this.config.mode === 'elimination' && active.length > 1) {
+      const leader = sorted[0];
+      if (leader.lap > this.eliminationLapCursor && this.eliminationLapCursor <= this.config.laps) {
+        this.eliminationLapCursor += 1;
+        const lastRacer = sorted[sorted.length - 1];
+        lastRacer.eliminated = true;
+        if (lastRacer.isPlayer) {
+          this.finishRace(true);
+          return;
+        } else {
+          this.showBanner(`${lastRacer.name.toUpperCase()} ELIMINATED`);
+        }
+      }
+    }
+
+    // Check finish condition for racers
+    for (const r of active) {
+      if (!r.finished && r.lap > this.config.laps) {
+        r.finished = true;
+        r.finishTime = this.elapsedSec;
+      }
+    }
+
+    const remainingActive = this.racers.filter((r) => !r.eliminated);
+    if (player.finished || (this.config.mode === 'elimination' && remainingActive.length === 1 && !player.eliminated)) {
+      this.finishRace(false);
+    }
+  }
+
+  private finishRace(eliminated: boolean): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    cancelAnimationFrame(this.rafId);
+    soundEngine.stopEngineLoop();
+    soundEngine.stopRaceMusic();
+
+    const sorted = [...this.racers].sort((a, b) => {
+      if (a.eliminated && !b.eliminated) return 1;
+      if (!a.eliminated && b.eliminated) return -1;
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      return b.progressDist - a.progressDist;
+    });
+
+    const position = sorted.findIndex((r) => r.isPlayer) + 1;
+    const totalRacers = this.racers.length;
+
+    let won = false;
+    let medal: RaceResult['medal'] = 'None';
+    if (this.config.mode === 'time_trial') {
+      const targetMult = this.config.laps / this.env.defaultLaps;
+      const gold = this.env.goldTimeSec * targetMult;
+      const silver = this.env.silverTimeSec * targetMult;
+      const bronze = this.env.bronzeTimeSec * targetMult;
+      if (this.elapsedSec <= gold) medal = 'Gold';
+      else if (this.elapsedSec <= silver) medal = 'Silver';
+      else if (this.elapsedSec <= bronze) medal = 'Bronze';
+      won = medal !== 'None';
+    } else if (this.config.mode === 'drift_challenge') {
+      const totalDrift = Math.round(this.totalDriftScore + this.activeDriftPoints);
+      this.totalDriftScore = totalDrift;
+      won = totalDrift >= this.env.driftTarget;
+    } else if (this.config.mode === 'traffic_challenge') {
+      const targetTime = this.env.silverTimeSec * (this.config.laps / this.env.defaultLaps) * 1.12;
+      won = this.elapsedSec <= targetTime;
+    } else {
+      won = !eliminated && position === 1;
+    }
+
+    // Compute payouts
+    const bonusReasons: { label: string; amount: number }[] = [];
+    const diffMult =
+      this.config.difficulty === 'Rookie'
+        ? 1.0
+        : this.config.difficulty === 'Pro'
+          ? 1.35
+          : this.config.difficulty === 'Elite'
+            ? 1.75
+            : 2.25;
+
+    let basePurse = 0;
+    if (this.config.mode === 'rival_battle') {
+      const rival = RIVALS.find((r) => r.id === this.config.rivalId);
+      basePurse = won ? rival?.rewardCash ?? 4000 : 450;
+    } else if (this.config.mode === 'time_trial') {
+      basePurse = medal === 'Gold' ? 3200 : medal === 'Silver' ? 2000 : medal === 'Bronze' ? 1100 : 400;
+    } else if (this.config.mode === 'drift_challenge') {
+      basePurse = won ? 2600 : 550;
+    } else if (this.config.mode === 'traffic_challenge') {
+      basePurse = won ? 2800 : 600;
+    } else {
+      const posMult = position === 1 ? 1.0 : position === 2 ? 0.6 : position === 3 ? 0.38 : 0.18;
+      basePurse = Math.round(2200 * diffMult * posMult);
+    }
+    bonusReasons.push({ label: won ? 'Race Purse' : 'Participation Purse', amount: basePurse });
+
+    const driftBonus = Math.min(2500, Math.round(this.totalDriftScore * 0.22));
+    if (driftBonus > 0) bonusReasons.push({ label: 'Drift Mastery', amount: driftBonus });
+
+    const nearMissBonus = this.nearMisses * 150;
+    if (nearMissBonus > 0) bonusReasons.push({ label: `Near Misses (${this.nearMisses})`, amount: nearMissBonus });
+
+    const overtakeBonus = this.overtakes * 120;
+    if (overtakeBonus > 0) bonusReasons.push({ label: `Clean Overtakes (${this.overtakes})`, amount: overtakeBonus });
+
+    const cashEarned = bonusReasons.reduce((sum, b) => sum + b.amount, 0);
+    const repEarned = Math.round((won ? 240 : 75) * diffMult + this.nearMisses * 12 + (this.totalDriftScore > 2000 ? 60 : 0));
+    const xpEarned = Math.round(cashEarned * 0.15 + repEarned * 0.9);
+
+    soundEngine.playVictory(won);
+
+    this.onFinish({
+      finished: true,
+      won,
+      position,
+      totalRacers,
+      totalTimeSec: this.elapsedSec,
+      bestLapSec: this.bestLapSec,
+      driftScore: Math.round(this.totalDriftScore),
+      nearMisses: this.nearMisses,
+      overtakes: this.overtakes,
+      topSpeedKmh: this.topSpeedKmh,
+      cashEarned,
+      repEarned,
+      xpEarned,
+      bonusReasons,
+      eliminated,
+      medal,
+    });
+  }
+
+  private emitHud(dt: number): void {
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum < 0.05) return;
+    this.hudEmitAccum = 0;
+
+    const p = this.racers[0];
+    const speed = Math.hypot(p.vx, p.vy);
+    const speedKmh = Math.round(speed * 0.44);
+    const maxPx = 370 + p.stats.maxSpeed * 3.1;
+    const maxSpeedKmh = Math.round(maxPx * 0.44);
+    const ratio = Math.min(1, speed / maxPx);
+    const gear = Math.min(6, Math.max(1, Math.floor(ratio * 5.8) + 1));
+    const rpmNorm = speed < 15 ? 0.14 : ((ratio * 5.8) % 1) * 0.65 + 0.35;
+
+    const active = this.racers.filter((r) => !r.eliminated);
+    const sorted = [...this.racers].sort((a, b) => {
+      if (a.eliminated && !b.eliminated) return 1;
+      if (!a.eliminated && b.eliminated) return -1;
+      return b.progressDist - a.progressDist;
+    });
+    const position = Math.max(1, sorted.findIndex((r) => r.isPlayer) + 1);
+
+    const countdownInt = Math.max(0, Math.ceil(this.countdownTimer));
+    const countdownLabel = !this.raceStarted ? String(Math.max(1, countdownInt)) : this.bannerTimer > 0 && this.activeBanner === 'GO!' ? 'GO!' : '';
+
+    this.onHudUpdate({
+      countdown: this.raceStarted ? 0 : countdownInt,
+      countdownLabel,
+      speedKmh,
+      maxSpeedKmh,
+      gear,
+      rpmNorm,
+      nitroNorm: p.nitro / p.maxNitro,
+      nitroActive: p.nitroActive,
+      durabilityNorm: p.durability / p.maxDurability,
+      position,
+      totalRacers: active.length,
+      lap: Math.min(this.config.laps, Math.max(1, p.lap)),
+      totalLaps: this.config.laps,
+      elapsedSec: this.elapsedSec,
+      currentLapSec: Math.max(0, this.elapsedSec - this.lapStartSec),
+      bestLapSec: this.bestLapSec,
+      driftScore: Math.round(this.totalDriftScore),
+      activeDriftPoints: Math.round(this.activeDriftPoints),
+      driftMultiplier: this.driftMultiplier,
+      isDrifting: p.drifting,
+      nearMisses: this.nearMisses,
+      overtakes: this.overtakes,
+      activeBanner: this.activeBanner,
+      racersMinimap: this.racers.map((r) => ({
+        x: r.x,
+        y: r.y,
+        isPlayer: r.isPlayer,
+        color: r.isPlayer ? '#F59E0B' : r.custom.paintColor,
+        eliminated: r.eliminated,
+      })),
+      trackBounds: this.track.bounds,
+      trackPath: this.track.samples.filter((_, idx) => idx % 8 === 0).map((s) => ({ x: s.x, y: s.y })),
+      racerStandings: sorted.map((r) => ({
+        name: r.name,
+        isPlayer: r.isPlayer,
+        color: r.isPlayer ? '#F59E0B' : r.custom.paintColor,
+        eliminated: r.eliminated,
+        progress: r.progressDist,
+      })),
+      targetDrift: this.config.mode === 'drift_challenge' ? this.env.driftTarget : undefined,
+      targetTimeSec:
+        this.config.mode === 'time_trial'
+          ? this.env.goldTimeSec * (this.config.laps / this.env.defaultLaps)
+          : this.config.mode === 'traffic_challenge'
+            ? this.env.silverTimeSec * (this.config.laps / this.env.defaultLaps) * 1.12
+            : undefined,
+    });
+  }
+
+  private render(): void {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    if (this.canvas.width !== Math.floor(w * dpr) || this.canvas.height !== Math.floor(h * dpr)) {
+      this.canvas.width = Math.floor(w * dpr);
+      this.canvas.height = Math.floor(h * dpr);
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // 1. Ground Base Fill
+    ctx.fillStyle = this.env.groundColor;
+    ctx.fillRect(0, 0, w, h);
+
+    // Camera Transform
+    const shakeX = this.shakeMag > 0 ? (Math.random() - 0.5) * this.shakeMag : 0;
+    const shakeY = this.shakeMag > 0 ? (Math.random() - 0.5) * this.shakeMag : 0;
+
+    ctx.save();
+    ctx.translate(w * 0.5 + shakeX, h * 0.5 + shakeY);
+    ctx.scale(this.camZoom, this.camZoom);
+    ctx.translate(-this.camX, -this.camY);
+
+    // 2. Environment-specific background textures (Ocean waves on Coastal, City grid blocks on Downtown/Nightlife)
+    this.renderEnvironmentGround(ctx, w, h);
+
+    // 3. Road Shoulders, Curbs, Asphalt, Lane Markings, Start/Finish Line
+    this.renderRoad(ctx);
+
+    // 4. Persistent Tire Skidmarks
+    for (const sk of this.skids) {
+      ctx.strokeStyle = `rgba(12, 12, 14, ${sk.alpha})`;
+      ctx.lineWidth = sk.width;
+      ctx.beginPath();
+      ctx.moveTo(sk.x1, sk.y1);
+      ctx.lineTo(sk.x2, sk.y2);
+      ctx.stroke();
+    }
+
+    // 5. Traffic Vehicles
+    for (const t of this.traffic) {
+      this.renderTrafficCar(ctx, t);
+    }
+
+    // 6. Racing Cars (AI + Player)
+    const nowSec = performance.now() * 0.001;
+    const lightIntensity = this.env.isNight ? 0.36 : 0.12;
+    for (const r of this.racers) {
+      if (r.eliminated) continue;
+      const spd = Math.hypot(r.vx, r.vy);
+      ctx.save();
+      ctx.translate(r.x, r.y);
+      ctx.rotate(r.angle);
+      drawDetailedCar(ctx, r.car, r.custom, {
+        steerAngle: r.steerAngle,
+        wheelSpin: r.wheelSpin,
+        braking: r.braking,
+        reversing: r.reversing,
+        nitroActive: r.nitroActive,
+        headlightsOn: this.env.isNight || this.env.id === 'tunnel' || r.nitroActive,
+        lightIntensity,
+        durabilityRatio: r.durability / r.maxDurability,
+        throttleVib: spd > 20 ? 0.4 : 0.25,
+        speedNorm: Math.min(1, spd / 560),
+        timeSec: nowSec,
+      });
+      ctx.restore();
+
+      // Clean floating nametag above rival/AI racers
+      if (!r.isPlayer) {
+        ctx.save();
+        ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(11, 13, 17, 0.72)';
+        const tw = ctx.measureText(r.name).width + 12;
+        ctx.beginPath();
+        ctx.roundRect(r.x - tw * 0.5, r.y - 44, tw, 18, 4);
+        ctx.fill();
+        ctx.fillStyle = '#F3F4F6';
+        ctx.fillText(r.name, r.x, r.y - 31);
+        ctx.restore();
+      }
+    }
+
+    // 7. Particles (smoke, spray, dust, sparks)
+    for (const p of this.particles) {
+      ctx.save();
+      ctx.globalAlpha = p.alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 8. Roadside Buildings, Trees, Streetlights, Gantries, Tunnel Ribs (culled to camera viewport!)
+    this.renderScenery(ctx, w, h);
+
+    // 9. World-space Score Popups
+    for (const pop of this.popups) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
+      ctx.font = '700 15px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0B0D11';
+      ctx.fillText(pop.text, pop.x + 1, pop.y + 1);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.restore();
+    }
+
+    ctx.restore(); // end camera transform
+
+    // 10. Atmospheric Night/Fog Vignette & Speed Motion Lines
+    this.renderScreenOverlays(ctx, w, h);
+
+    ctx.restore();
+  }
+
+  private renderEnvironmentGround(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const viewHalfW = (w * 0.55) / this.camZoom;
+    const viewHalfH = (h * 0.55) / this.camZoom;
+    const minX = this.camX - viewHalfW;
+    const maxX = this.camX + viewHalfW;
+    const minY = this.camY - viewHalfH;
+    const maxY = this.camY + viewHalfH;
+
+    if (this.env.id === 'coastal') {
+      // Animated ocean water shimmer
+      const t = performance.now() * 0.0012;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.lineWidth = 2;
+      const startY = Math.floor(minY / 90) * 90;
+      for (let y = startY; y < maxY; y += 90) {
+        ctx.beginPath();
+        for (let x = Math.floor(minX / 80) * 80; x < maxX; x += 80) {
+          const waveY = y + Math.sin(x * 0.012 + t) * 10;
+          if (x === Math.floor(minX / 80) * 80) ctx.moveTo(x, waveY);
+          else ctx.lineTo(x, waveY);
+        }
+        ctx.stroke();
+      }
+    } else if (this.env.id === 'downtown' || this.env.id === 'nightlife' || this.env.id === 'industrial') {
+      // Subtle city pavement grid
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+      ctx.lineWidth = 1;
+      const step = 140;
+      for (let x = Math.floor(minX / step) * step; x < maxX; x += step) {
+        ctx.beginPath();
+        ctx.moveTo(x, minY);
+        ctx.lineTo(x, maxY);
+        ctx.stroke();
+      }
+      for (let y = Math.floor(minY / step) * step; y < maxY; y += step) {
+        ctx.beginPath();
+        ctx.moveTo(minX, y);
+        ctx.lineTo(maxX, y);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private renderRoad(ctx: CanvasRenderingContext2D): void {
+    const samples = this.track.samples;
+    const rw = this.track.roadWidth;
+
+    const traceCenterline = () => {
+      ctx.beginPath();
+      ctx.moveTo(samples[0].x, samples[0].y);
+      for (let i = 1; i < samples.length; i++) {
+        ctx.lineTo(samples[i].x, samples[i].y);
+      }
+      ctx.closePath();
+    };
+
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // Outer shoulder / sand / barrier apron
+    traceCenterline();
+    ctx.strokeStyle = this.env.shoulderColor;
+    ctx.lineWidth = rw + 48;
+    ctx.stroke();
+
+    // Alternating rumble curbs
+    traceCenterline();
+    ctx.strokeStyle = this.env.curbSecondary;
+    ctx.lineWidth = rw + 18;
+    ctx.stroke();
+
+    ctx.save();
+    traceCenterline();
+    ctx.strokeStyle = this.env.curbPrimary;
+    ctx.lineWidth = rw + 18;
+    ctx.setLineDash([28, 28]);
+    ctx.stroke();
+    ctx.restore();
+
+    // Main asphalt surface
+    traceCenterline();
+    ctx.strokeStyle = this.env.asphaltColor;
+    ctx.lineWidth = rw;
+    ctx.stroke();
+
+    // Wet sheen on coastal & nightlife tracks
+    if (this.env.roadCondition === 'wet') {
+      traceCenterline();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+      ctx.lineWidth = rw * 0.65;
+      ctx.stroke();
+    }
+
+    // Road edge solid white/yellow lines
+    for (const side of [-1, 1]) {
+      const off = (rw * 0.5) - 7;
+      ctx.beginPath();
+      for (let i = 0; i < samples.length; i++) {
+        const s = samples[i];
+        const px = s.x + s.nx * off * side;
+        const py = s.y + s.ny * off * side;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+
+    // Center dashed lane dividers
+    ctx.save();
+    traceCenterline();
+    ctx.strokeStyle = this.env.asphaltStripeColor;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = this.env.lanes >= 4 ? 3.5 : 2.5;
+    ctx.setLineDash([34, 34]);
+    ctx.stroke();
+    ctx.restore();
+
+    if (this.env.lanes >= 4) {
+      for (const side of [-1, 1]) {
+        const off = rw * 0.25;
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i < samples.length; i++) {
+          const s = samples[i];
+          const px = s.x + s.nx * off * side;
+          const py = s.y + s.ny * off * side;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([22, 34]);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Start / Finish Checkered Line at sample 0
+    const s0 = samples[0];
+    ctx.save();
+    ctx.translate(s0.x, s0.y);
+    ctx.rotate(Math.atan2(s0.ty, s0.tx));
+    const cols = 2;
+    const rows = Math.floor(rw / 14);
+    const cellH = rw / rows;
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        ctx.fillStyle = (c + r) % 2 === 0 ? '#F9FAFB' : '#111827';
+        ctx.fillRect(-10 + c * 10, -rw * 0.5 + r * cellH, 10, cellH);
+      }
+    }
+    ctx.restore();
+  }
+
+  private renderTrafficCar(ctx: CanvasRenderingContext2D, t: TrafficEntity): void {
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.rotate(t.angle);
+
+    const hl = t.length * 0.5;
+    const hw = t.width * 0.5;
+
+    // Headlight beam if night
+    if (this.env.isNight) {
+      const grad = ctx.createLinearGradient(hl, 0, hl + 120, 0);
+      grad.addColorStop(0, 'rgba(254, 243, 199, 0.22)');
+      grad.addColorStop(1, 'rgba(254, 243, 199, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(hl, -hw * 0.6);
+      ctx.lineTo(hl + 120, -34);
+      ctx.lineTo(hl + 120, 34);
+      ctx.lineTo(hl, hw * 0.6);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath();
+    ctx.roundRect(-hl - 2, -hw + 3, t.length + 4, t.width, 5);
+    ctx.fill();
+
+    // Body
+    ctx.fillStyle = t.color;
+    ctx.beginPath();
+    ctx.roundRect(-hl, -hw, t.length, t.width, 5);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    if (t.kind === 'truck') {
+      // Cab vs cargo trailer
+      ctx.fillStyle = '#E5E7EB';
+      ctx.fillRect(-hl + 4, -hw + 3, t.length * 0.66, t.width - 6);
+      ctx.fillStyle = '#1E293B';
+      ctx.fillRect(hl - 18, -hw + 4, 10, t.width - 8);
+    } else {
+      // Windshield & rear glass
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.roundRect(-hl * 0.45, -hw + 4, t.length * 0.48, t.width - 8, 3);
+      ctx.fill();
+      if (t.kind === 'taxi') {
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(-4, -5, 8, 10);
+      }
+    }
+
+    // Headlights & Taillights
+    ctx.fillStyle = '#FEF08A';
+    ctx.fillRect(hl - 3, -hw + 4, 3, 5);
+    ctx.fillRect(hl - 3, hw - 9, 3, 5);
+    ctx.fillStyle = '#DC2626';
+    ctx.fillRect(-hl, -hw + 4, 2.5, 5);
+    ctx.fillRect(-hl, hw - 9, 2.5, 5);
+
+    ctx.restore();
+  }
+
+  private renderScenery(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const viewMargin = 260;
+    const halfW = (w * 0.5) / this.camZoom + viewMargin;
+    const halfH = (h * 0.5) / this.camZoom + viewMargin;
+
+    for (const p of this.track.props) {
+      if (Math.abs(p.x - this.camX) > halfW || Math.abs(p.y - this.camY) > halfH) continue;
+      this.drawProp(ctx, p);
+    }
+  }
+
+  private drawProp(ctx: CanvasRenderingContext2D, p: SceneryProp): void {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.angle);
+
+    if (p.kind === 'building') {
+      // Drop shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(-p.w * 0.5 + 8, -p.h * 0.5 + 8, p.w, p.h);
+
+      // Rooftop base
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+
+      // Lit window edge strip & rooftop HVAC unit
+      ctx.fillStyle = p.accent;
+      ctx.globalAlpha = 0.65;
+      ctx.fillRect(-p.w * 0.42, -p.h * 0.5 + 2, p.w * 0.84, 3);
+      ctx.fillRect(-p.w * 0.42, p.h * 0.5 - 5, p.w * 0.84, 3);
+      ctx.globalAlpha = 1;
+
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(-12, -10, 24, 20);
+      ctx.strokeStyle = '#334155';
+      ctx.strokeRect(-12, -10, 24, 20);
+    } else if (p.kind === 'neon_sign') {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      ctx.save();
+      ctx.shadowColor = p.accent;
+      ctx.shadowBlur = 22;
+      ctx.strokeStyle = p.accent;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(-p.w * 0.42, -p.h * 0.42, p.w * 0.84, p.h * 0.84);
+      ctx.restore();
+    } else if (p.kind === 'warehouse') {
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.fillRect(-p.w * 0.5 + 6, -p.h * 0.5 + 6, p.w, p.h);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      // Corrugated roof ribs
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 2;
+      for (let x = -p.w * 0.45; x < p.w * 0.45; x += 12) {
+        ctx.beginPath();
+        ctx.moveTo(x, -p.h * 0.5);
+        ctx.lineTo(x, p.h * 0.5);
+        ctx.stroke();
+      }
+    } else if (p.kind === 'container') {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.strokeRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+    } else if (p.kind === 'house') {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(-p.w * 0.5 + 5, -p.h * 0.5 + 5, p.w, p.h);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      // Pitched roof ridge line
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-p.w * 0.48, 0);
+      ctx.lineTo(p.w * 0.48, 0);
+      ctx.stroke();
+    } else if (p.kind === 'tree' || p.kind === 'pine') {
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath();
+      ctx.arc(4, 4, p.w * 0.48, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.w * 0.48, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = p.kind === 'pine' ? '#166534' : p.accent;
+      ctx.beginPath();
+      ctx.arc(-3, -3, p.w * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.kind === 'palm') {
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.beginPath();
+      ctx.arc(5, 5, 16, 0, Math.PI * 2);
+      ctx.fill();
+      for (let f = 0; f < 6; f++) {
+        ctx.save();
+        ctx.rotate((f * Math.PI) / 3);
+        ctx.fillStyle = f % 2 === 0 ? p.color : p.accent;
+        ctx.beginPath();
+        ctx.ellipse(14, 0, 14, 4.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (p.kind === 'rock') {
+      ctx.fillStyle = p.accent;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, p.w * 0.46, p.h * 0.36, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#78716C';
+      ctx.beginPath();
+      ctx.ellipse(-3, -3, p.w * 0.25, p.h * 0.2, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.kind === 'pier') {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      for (let y = -p.h * 0.45; y < p.h * 0.45; y += 10) {
+        ctx.beginPath();
+        ctx.moveTo(-p.w * 0.5, y);
+        ctx.lineTo(p.w * 0.5, y);
+        ctx.stroke();
+      }
+    } else if (p.kind === 'streetlight') {
+      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, 72);
+      grad.addColorStop(0, 'rgba(254, 243, 199, 0.32)');
+      grad.addColorStop(0.4, `${p.color}33`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, 72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FEF3C7';
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.kind === 'tunnel_light') {
+      // Overhead concrete tunnel beam & warm sodium light pool
+      ctx.fillStyle = 'rgba(20, 22, 28, 0.75)';
+      ctx.fillRect(-5, -p.w * 0.5, 10, p.w);
+      const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 88);
+      grad.addColorStop(0, 'rgba(251, 191, 36, 0.25)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, 88, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FEF3C7';
+      ctx.fillRect(-3, -18, 6, 36);
+    } else if (p.kind === 'gantry') {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(-6, -p.w * 0.5, 12, p.w);
+      ctx.fillStyle = '#065F46';
+      ctx.fillRect(-8, -56, 16, 112);
+      ctx.strokeStyle = '#E5E7EB';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-8, -56, 16, 112);
+    }
+
+    ctx.restore();
+  }
+
+  private renderScreenOverlays(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    // Atmospheric dark edge vignette on night tracks
+    if (this.env.isNight) {
+      const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+      vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      vig.addColorStop(1, `rgba(4, 6, 10, ${1 - this.env.ambientLight})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // High-speed & Nitro radial speed lines
+    const player = this.racers[0];
+    const speed = Math.hypot(player.vx, player.vy);
+    if (this.settings.showSpeedLines && (player.nitroActive || speed > 440)) {
+      const intensity = player.nitroActive ? 0.38 : Math.min(0.25, (speed - 440) / 400);
+      ctx.save();
+      ctx.strokeStyle = player.nitroActive ? `rgba(56, 189, 248, ${intensity})` : `rgba(255, 255, 255, ${intensity})`;
+      ctx.lineWidth = 1.6;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const rInner = Math.min(w, h) * 0.34;
+      const rOuter = Math.max(w, h) * 0.72;
+      const count = 24;
+      const phase = performance.now() * 0.015;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2 + (phase % 0.25);
+        const startR = rInner + ((i * 37) % 45);
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(ang) * startR, cy + Math.sin(ang) * startR);
+        ctx.lineTo(cx + Math.cos(ang) * rOuter, cy + Math.sin(ang) * rOuter);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+}

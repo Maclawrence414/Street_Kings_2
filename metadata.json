@@ -1,0 +1,8 @@
+{
+  "name": "STREET KINGS",
+  "description": "Underground 2D street racing game with custom vehicles, performance upgrades, rival battles, championship circuits, and 8 distinct city environments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
