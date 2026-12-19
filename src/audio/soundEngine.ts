@@ -304,9 +304,45 @@ class SoundEngine {
     }
 
     if (this.nitroGain && this.nitroFilter) {
-      this.nitroGain.gain.setTargetAtTime(nitroActive ? 0.16 : 0, now, 0.04);
-      this.nitroFilter.frequency.setTargetAtTime(nitroActive ? 920 : 400, now, 0.05);
+      this.nitroGain.gain.setTargetAtTime(nitroActive ? 0.24 : 0, now, 0.025);
+      this.nitroFilter.frequency.setTargetAtTime(nitroActive ? 1150 : 400, now, 0.04);
     }
+  }
+
+  public playNitroIgnite(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+
+    // Deep sub-bass afterburner thump
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.22);
+    oscGain.gain.setValueAtTime(0.24, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc.connect(oscGain);
+    oscGain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.26);
+
+    // High-pressure turbine whoosh
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(450, now);
+    filter.frequency.exponentialRampToValueAtTime(2200, now + 0.18);
+    filter.Q.value = 1.1;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.26, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(this.sfxGain);
+    noise.start(now);
+    noise.stop(now + 0.36);
   }
 
   public stopEngineLoop(): void {

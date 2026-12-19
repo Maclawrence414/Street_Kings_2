@@ -1,4 +1,4 @@
-import { EnvironmentDefinition, TrackWaypoint } from '../types/game';
+import { EnvironmentDefinition, SectionType, TrackWaypoint } from '../types/game';
 
 export interface TrackSample {
   x: number;
@@ -9,6 +9,8 @@ export interface TrackSample {
   ny: number; // unit outward normal y
   dist: number; // cumulative arc length from start
   curvature: number; // signed curvature for AI braking & curbs
+  width: number; // local road width at this sample
+  sectionType: SectionType;
 }
 
 export interface SceneryProp {
@@ -48,6 +50,10 @@ export interface BuiltTrack {
 function catmullRom(p0: TrackWaypoint, p1: TrackWaypoint, p2: TrackWaypoint, p3: TrackWaypoint, t: number): TrackWaypoint {
   const t2 = t * t;
   const t3 = t2 * t;
+  const w1 = p1.widthScale ?? 1.0;
+  const w2 = p2.widthScale ?? 1.0;
+  const smoothW = w1 + (w2 - w1) * (t * t * (3 - 2 * t));
+
   return {
     x:
       0.5 *
@@ -61,6 +67,8 @@ function catmullRom(p0: TrackWaypoint, p1: TrackWaypoint, p2: TrackWaypoint, p3:
         (-p0.y + p2.y) * t +
         (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
         (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+    widthScale: smoothW,
+    sectionType: t < 0.5 ? p1.sectionType ?? 'normal' : p2.sectionType ?? 'normal',
   };
 }
 
@@ -76,7 +84,7 @@ function seededRandom(seed: number): () => number {
 export function buildTrack(env: EnvironmentDefinition): BuiltTrack {
   const pts = env.waypoints;
   const n = pts.length;
-  const subdivisions = 65;
+  const subdivisions = 60;
   const raw: TrackWaypoint[] = [];
 
   for (let i = 0; i < n; i++) {
@@ -136,10 +144,11 @@ export function buildTrack(env: EnvironmentDefinition): BuiltTrack {
       ny,
       dist: totalLength,
       curvature,
+      width: env.roadWidth * (curr.widthScale ?? 1.0),
+      sectionType: curr.sectionType ?? 'normal',
     });
   }
 
-  // Close loop total length
   const last = raw[count - 1];
   const first = raw[0];
   totalLength += Math.hypot(first.x - last.x, first.y - last.y);
@@ -151,10 +160,10 @@ export function buildTrack(env: EnvironmentDefinition): BuiltTrack {
     totalLength,
     roadWidth: env.roadWidth,
     bounds: {
-      minX: minX - 450,
-      minY: minY - 450,
-      maxX: maxX + 450,
-      maxY: maxY + 450,
+      minX: minX - 500,
+      minY: minY - 500,
+      maxX: maxX + 500,
+      maxY: maxY + 500,
     },
     props,
   };
@@ -162,7 +171,7 @@ export function buildTrack(env: EnvironmentDefinition): BuiltTrack {
 
 function isNearRoad(x: number, y: number, samples: TrackSample[], minClearance: number): boolean {
   const cSq = minClearance * minClearance;
-  for (let i = 0; i < samples.length; i += 3) {
+  for (let i = 0; i < samples.length; i += 4) {
     const s = samples[i];
     const dx = x - s.x;
     const dy = y - s.y;
@@ -174,21 +183,21 @@ function isNearRoad(x: number, y: number, samples: TrackSample[], minClearance: 
 function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]): SceneryProp[] {
   const props: SceneryProp[] = [];
   const rand = seededRandom(env.id.split('').reduce((a, c) => a + c.charCodeAt(0) * 31, 17));
-  const halfRoad = env.roadWidth * 0.5;
   const count = samples.length;
 
-  // Streetlights / tunnel lights / gantries along track
-  const lightStep = env.id === 'tunnel' ? 11 : 14;
+  // Lights, tunnel arches, and overhead highway gantries
+  const lightStep = env.id === 'tunnel' ? 10 : 14;
   for (let i = 0; i < count; i += lightStep) {
     const s = samples[i];
+    const halfRoad = s.width * 0.5;
     const angle = Math.atan2(s.ty, s.tx);
 
-    if (env.id === 'tunnel') {
+    if (s.sectionType === 'tunnel' || env.id === 'tunnel') {
       props.push({
         kind: 'tunnel_light',
         x: s.x,
         y: s.y,
-        w: env.roadWidth + 24,
+        w: s.width + 26,
         h: 16,
         angle,
         color: '#FBBF24',
@@ -196,12 +205,12 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
         seed: rand(),
         side: 0,
       });
-    } else if (env.id === 'highway' && i % (lightStep * 3) === 0) {
+    } else if ((s.sectionType === 'highway' || env.id === 'highway') && i % (lightStep * 3) === 0) {
       props.push({
         kind: 'gantry',
         x: s.x,
         y: s.y,
-        w: env.roadWidth + 32,
+        w: s.width + 36,
         h: 14,
         angle,
         color: '#64748B',
@@ -209,7 +218,7 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
         seed: rand(),
         side: 0,
       });
-    } else if (env.isNight || env.id === 'suburban') {
+    } else if (env.isNight || env.id === 'suburban' || s.sectionType === 'bridge') {
       const side = (i / lightStep) % 2 === 0 ? 1 : -1;
       const offset = halfRoad + 22;
       props.push({
@@ -227,7 +236,6 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
     }
   }
 
-  // Roadside structures & nature
   if (env.id === 'tunnel') {
     return props;
   }
@@ -235,18 +243,21 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
   const propStep = env.id === 'downtown' || env.id === 'nightlife' ? 8 : 10;
   for (let i = 0; i < count; i += propStep) {
     const s = samples[i];
+    if (s.sectionType === 'tunnel' || s.sectionType === 'bridge') continue;
+
+    const halfRoad = s.width * 0.5;
     const angle = Math.atan2(s.ty, s.tx);
 
     for (const side of [-1, 1]) {
-      const margin = halfRoad + 95 + rand() * 85;
+      const margin = halfRoad + 115 + rand() * 95;
       const px = s.x + s.nx * margin * side;
       const py = s.y + s.ny * margin * side;
 
-      if (isNearRoad(px, py, samples, halfRoad + 56)) continue;
+      if (isNearRoad(px, py, samples, halfRoad + 75)) continue;
 
       if (env.id === 'downtown') {
-        const w = 85 + rand() * 75;
-        const h = 85 + rand() * 75;
+        const w = 90 + rand() * 80;
+        const h = 90 + rand() * 80;
         const shades = ['#1E293B', '#272E3F', '#18202C', '#2B3445'];
         props.push({
           kind: 'building',
@@ -261,8 +272,8 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
           side,
         });
       } else if (env.id === 'nightlife') {
-        const w = 80 + rand() * 70;
-        const h = 80 + rand() * 70;
+        const w = 85 + rand() * 75;
+        const h = 85 + rand() * 75;
         const neons = ['#EC4899', '#F59E0B', '#38BDF8', '#A855F7', '#EF4444'];
         const accent = neons[Math.floor(rand() * neons.length)];
         props.push({
@@ -285,8 +296,8 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
             kind: 'container',
             x: px,
             y: py,
-            w: 62,
-            h: 26,
+            w: 64,
+            h: 28,
             angle: angle + (rand() > 0.5 ? 0 : Math.PI * 0.5),
             color: contColors[Math.floor(rand() * contColors.length)],
             accent: '#E5E7EB',
@@ -298,8 +309,8 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
             kind: 'warehouse',
             x: px,
             y: py,
-            w: 110 + rand() * 65,
-            h: 80 + rand() * 50,
+            w: 115 + rand() * 65,
+            h: 85 + rand() * 50,
             angle,
             color: '#292524',
             accent: '#EA580C',
@@ -314,8 +325,8 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
             kind: 'house',
             x: px,
             y: py,
-            w: 64 + rand() * 24,
-            h: 52 + rand() * 20,
+            w: 66 + rand() * 24,
+            h: 54 + rand() * 20,
             angle,
             color: roofs[Math.floor(rand() * roofs.length)],
             accent: '#FDE68A',
@@ -327,8 +338,8 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
             kind: 'tree',
             x: px,
             y: py,
-            w: 36 + rand() * 22,
-            h: 36 + rand() * 22,
+            w: 38 + rand() * 22,
+            h: 38 + rand() * 22,
             angle: rand() * Math.PI * 2,
             color: '#15803D',
             accent: '#22C55E',
@@ -340,8 +351,8 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
         if (side === 1 && rand() > 0.55) {
           props.push({
             kind: 'pier',
-            x: s.x + s.nx * (halfRoad + 90),
-            y: s.y + s.ny * (halfRoad + 90),
+            x: s.x + s.nx * (halfRoad + 96),
+            y: s.y + s.ny * (halfRoad + 96),
             w: 44,
             h: 96,
             angle,
@@ -382,8 +393,8 @@ function generateSceneryProps(env: EnvironmentDefinition, samples: TrackSample[]
           kind: rand() > 0.45 ? 'building' : 'tree',
           x: px + s.nx * 35 * side,
           y: py + s.ny * 35 * side,
-          w: 75 + rand() * 55,
-          h: 75 + rand() * 55,
+          w: 80 + rand() * 55,
+          h: 80 + rand() * 55,
           angle,
           color: '#1E293B',
           accent: '#38BDF8',
@@ -408,7 +419,7 @@ export function findClosestSample(
   let bestDistSq = Infinity;
 
   if (hintIdx !== undefined) {
-    const windowRadius = 35;
+    const windowRadius = 40;
     for (let offset = -windowRadius; offset <= windowRadius; offset++) {
       const idx = ((hintIdx + offset) % n + n) % n;
       const s = samples[idx];
@@ -420,7 +431,7 @@ export function findClosestSample(
         bestIdx = idx;
       }
     }
-    if (bestDistSq < 180000) {
+    if (bestDistSq < 250000) {
       const s = samples[bestIdx];
       const lateral = (x - s.x) * s.nx + (y - s.y) * s.ny;
       return { index: bestIdx, distSq: bestDistSq, lateral };

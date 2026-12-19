@@ -103,9 +103,13 @@ export type EnvironmentId =
 
 export type RoadCondition = 'dry' | 'wet' | 'gravel_edge' | 'tunnel_smooth';
 
+export type SectionType = 'normal' | 'highway' | 'bridge' | 'tunnel' | 'narrow';
+
 export interface TrackWaypoint {
   x: number;
   y: number;
+  widthScale?: number;
+  sectionType?: SectionType;
 }
 
 export interface EnvironmentDefinition {

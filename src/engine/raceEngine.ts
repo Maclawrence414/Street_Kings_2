@@ -12,6 +12,7 @@ import {
   RaceConfig,
   RaceResult,
   RivalStyle,
+  SectionType,
 } from '../types/game';
 import { drawDetailedCar } from './carRenderer';
 import { BuiltTrack, buildTrack, findClosestSample, SceneryProp } from './trackGeometry';
@@ -55,6 +56,8 @@ export interface HudSnapshot {
   racerStandings: { name: string; isPlayer: boolean; color: string; eliminated: boolean; progress: number }[];
   targetDrift?: number;
   targetTimeSec?: number;
+  sectionType: SectionType;
+  inputState: TouchInputState;
 }
 
 interface RacerEntity {
@@ -157,6 +160,15 @@ export class RaceEngine {
   private popups: FloatingPopup[] = [];
 
   private keys = new Set<string>();
+  private codes = new Set<string>();
+  private playerInputState: TouchInputState = {
+    throttle: false,
+    brake: false,
+    left: false,
+    right: false,
+    drift: false,
+    nitro: false,
+  };
   public touchInput: TouchInputState = {
     throttle: false,
     brake: false,
@@ -412,18 +424,17 @@ export class RaceEngine {
     let density = this.env.trafficDensity;
     if (this.config.mode === 'traffic_challenge') density = 0.95;
 
-    const count = Math.round(density * 24);
+    const count = Math.round(density * 52);
     const samples = this.track.samples;
     const kinds: TrafficEntity['kind'][] = ['sedan', 'sedan', 'taxi', 'van', 'truck'];
     const colors = ['#64748B', '#475569', '#D97706', '#94A3B8', '#334155', '#E5E7EB'];
 
     for (let i = 0; i < count; i++) {
-      // Avoid spawning right on start grid
-      const idx = Math.floor(((i + 1) / (count + 2)) * (samples.length - 40)) + 20;
+      const idx = Math.floor(((i + 1) / (count + 2)) * (samples.length - 45)) + 22;
       const s = samples[idx];
       const kind = kinds[i % kinds.length];
-      const sameDir = i % 3 !== 0; // 2/3 same direction, 1/3 oncoming
-      const laneMag = this.track.roadWidth * (this.env.lanes >= 4 ? (i % 2 === 0 ? 0.14 : 0.34) : 0.24);
+      const sameDir = i % 3 !== 0;
+      const laneMag = s.width * (this.env.lanes >= 4 ? (i % 2 === 0 ? 0.14 : 0.32) : 0.22);
       const laneOffset = sameDir ? laneMag : -laneMag;
       const angle = Math.atan2(s.ty, s.tx) + (sameDir ? 0 : Math.PI);
 
@@ -435,7 +446,7 @@ export class RaceEngine {
         angle,
         sampleIdx: idx,
         laneOffset,
-        targetSpeed: kind === 'truck' ? 150 : kind === 'van' ? 185 : 220,
+        targetSpeed: kind === 'truck' ? 160 : kind === 'van' ? 195 : 230,
         length: kind === 'truck' ? 105 : kind === 'van' ? 76 : 66,
         width: kind === 'truck' ? 38 : 32,
         color: kind === 'taxi' ? '#FBBF24' : colors[i % colors.length],
@@ -447,25 +458,34 @@ export class RaceEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     const k = e.key.toLowerCase();
-    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) {
+    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'spacebar'].includes(k) || e.code === 'Space') {
       e.preventDefault();
     }
     this.keys.add(k);
-    if ((k === 'escape' || k === 'p') && !this.destroyed) {
+    if (e.code) this.codes.add(e.code);
+
+    if ((k === 'escape' || k === 'p' || e.code === 'Escape') && !this.destroyed) {
       this.onPauseToggle();
     }
-    if (k === 'r' && this.raceStarted && !this.paused) {
+    if ((k === 'r' || e.code === 'KeyR') && this.raceStarted && !this.paused) {
       this.recoverPlayerToTrack();
     }
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.key.toLowerCase());
+    if (e.code) this.codes.delete(e.code);
+  };
+
+  private handleWindowBlur = (): void => {
+    this.keys.clear();
+    this.codes.clear();
   };
 
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
   }
 
   public start(): void {
@@ -497,8 +517,15 @@ export class RaceEngine {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
     soundEngine.stopEngineLoop();
     soundEngine.stopRaceMusic();
+  }
+
+  public triggerRecover(): void {
+    if (this.raceStarted && !this.paused && !this.destroyed) {
+      this.recoverPlayerToTrack();
+    }
   }
 
   private recoverPlayerToTrack(): void {
@@ -532,7 +559,12 @@ export class RaceEngine {
         this.showBanner('GO!');
       } else {
         // Allow revving engine on grid
-        const throttle = this.keys.has('w') || this.keys.has('arrowup') || this.touchInput.throttle;
+        const throttle =
+          this.keys.has('w') ||
+          this.codes.has('KeyW') ||
+          this.keys.has('arrowup') ||
+          this.codes.has('ArrowUp') ||
+          this.touchInput.throttle;
         soundEngine.updateEngine(throttle ? 0.72 : 0.15, this.racers[0].car.engineProfile, 0, false, throttle);
         this.emitHud(dt);
         return;
@@ -573,17 +605,17 @@ export class RaceEngine {
     // Update particles & skids
     this.updateParticles(dt);
 
-    // Smooth camera follow with velocity look-ahead
+    // Smooth camera follow with velocity look-ahead & nitro FOV kick
     const player = this.racers[0];
     const speed = Math.hypot(player.vx, player.vy);
-    const lookAhead = Math.min(130, speed * 0.22);
+    const lookAhead = Math.min(150, speed * 0.24);
     const targetCamX = player.x + Math.cos(player.angle) * lookAhead;
     const targetCamY = player.y + Math.sin(player.angle) * lookAhead;
-    this.camX += (targetCamX - this.camX) * Math.min(1, dt * 8.5);
-    this.camY += (targetCamY - this.camY) * Math.min(1, dt * 8.5);
+    this.camX += (targetCamX - this.camX) * Math.min(1, dt * 9.5);
+    this.camY += (targetCamY - this.camY) * Math.min(1, dt * 9.5);
 
-    const targetZoom = player.nitroActive ? 0.86 : Math.max(0.88, 1.05 - (speed / 720) * 0.16);
-    this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 4);
+    const targetZoom = player.nitroActive ? 0.81 : Math.max(0.88, 1.05 - (speed / 780) * 0.16);
+    this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 5.2);
 
     if (this.shakeMag > 0) {
       this.shakeMag = Math.max(0, this.shakeMag - dt * 28);
@@ -593,12 +625,51 @@ export class RaceEngine {
   }
 
   private updatePlayerPhysics(r: RacerEntity, dt: number): void {
-    const throttle = this.keys.has('w') || this.keys.has('arrowup') || this.touchInput.throttle;
-    const brake = this.keys.has('s') || this.keys.has('arrowdown') || this.touchInput.brake;
-    const steerLeft = this.keys.has('a') || this.keys.has('arrowleft') || this.touchInput.left;
-    const steerRight = this.keys.has('d') || this.keys.has('arrowright') || this.touchInput.right;
-    const handbrake = this.keys.has(' ') || this.touchInput.drift;
-    const wantNitro = this.keys.has('shift') || this.keys.has('n') || this.touchInput.nitro;
+    const throttle =
+      this.keys.has('w') ||
+      this.codes.has('KeyW') ||
+      this.keys.has('arrowup') ||
+      this.codes.has('ArrowUp') ||
+      this.touchInput.throttle;
+    const brake =
+      this.keys.has('s') ||
+      this.codes.has('KeyS') ||
+      this.keys.has('arrowdown') ||
+      this.codes.has('ArrowDown') ||
+      this.touchInput.brake;
+    const steerLeft =
+      this.keys.has('a') ||
+      this.codes.has('KeyA') ||
+      this.keys.has('arrowleft') ||
+      this.codes.has('ArrowLeft') ||
+      this.touchInput.left;
+    const steerRight =
+      this.keys.has('d') ||
+      this.codes.has('KeyD') ||
+      this.keys.has('arrowright') ||
+      this.codes.has('ArrowRight') ||
+      this.touchInput.right;
+    // SPACEBAR is dedicated NITRO
+    const wantNitro = this.keys.has(' ') || this.codes.has('Space') || this.touchInput.nitro;
+    // SHIFT / C / E for Handbrake Drift
+    const handbrake =
+      this.keys.has('shift') ||
+      this.codes.has('ShiftLeft') ||
+      this.codes.has('ShiftRight') ||
+      this.keys.has('c') ||
+      this.codes.has('KeyC') ||
+      this.keys.has('e') ||
+      this.codes.has('KeyE') ||
+      this.touchInput.drift;
+
+    this.playerInputState = {
+      throttle,
+      brake,
+      left: steerLeft,
+      right: steerRight,
+      drift: handbrake,
+      nitro: wantNitro,
+    };
 
     const steerInput = (steerRight ? 1 : 0) - (steerLeft ? 1 : 0);
     this.stepCarPhysics(r, dt, throttle, brake, steerInput, handbrake, wantNitro);
@@ -725,23 +796,30 @@ export class RaceEngine {
     wantNitro: boolean
   ): void {
     const dmgFactor = r.durability < r.maxDurability * 0.25 ? 0.85 : 1.0;
-    const maxPxSpeed = (370 + r.stats.maxSpeed * 3.1) * dmgFactor * (r.isPlayer ? 1 : r.aiSkill);
-    const accelForce = (360 + r.stats.acceleration * 4.2) * dmgFactor;
-    const brakeForce = 440 + r.stats.braking * 4.6;
-
-    // Nitro
-    if (wantNitro && r.nitro > 4 && throttle) {
-      r.nitroActive = true;
-      r.nitro = Math.max(0, r.nitro - dt * 24);
-    } else {
-      r.nitroActive = false;
-      r.nitro = Math.min(r.maxNitro, r.nitro + dt * 2.2);
-    }
+    const maxPxSpeed = (390 + r.stats.maxSpeed * 3.2) * dmgFactor * (r.isPlayer ? 1 : r.aiSkill);
+    const accelForce = (395 + r.stats.acceleration * 4.4) * dmgFactor;
+    const brakeForce = 560 + r.stats.braking * 5.2;
 
     const fwdX = Math.cos(r.angle);
     const fwdY = Math.sin(r.angle);
     const rightX = -fwdY;
     const rightY = fwdX;
+
+    // Instant Nitro activation (works immediately on press, even without holding W)
+    const wasNitro = r.nitroActive;
+    if (wantNitro && r.nitro > 1.5 && !brake) {
+      r.nitroActive = true;
+      r.nitro = Math.max(0, r.nitro - dt * 20);
+      if (!wasNitro && r.isPlayer) {
+        soundEngine.playNitroIgnite();
+        r.vx += fwdX * 52;
+        r.vy += fwdY * 52;
+        if (this.settings.cameraShake) this.shakeMag = Math.max(this.shakeMag, 4.8);
+      }
+    } else {
+      r.nitroActive = false;
+      r.nitro = Math.min(r.maxNitro, r.nitro + dt * 3.8);
+    }
 
     let fwdSpeed = r.vx * fwdX + r.vy * fwdY;
     let latSpeed = r.vx * rightX + r.vy * rightY;
@@ -772,13 +850,14 @@ export class RaceEngine {
 
     r.progressDist = (r.lap - 1) * this.track.totalLength + this.track.samples[r.sampleIdx].dist;
 
-    const halfRoad = this.track.roadWidth * 0.5;
+    const currentSample = this.track.samples[r.sampleIdx];
+    const halfRoad = currentSample.width * 0.5;
     const offRoad = Math.abs(closest.lateral) > halfRoad - 6;
 
     // Soft barrier containment at outer shoulder
     const barrierLimit = halfRoad + 24;
     if (Math.abs(closest.lateral) > barrierLimit) {
-      const s = this.track.samples[r.sampleIdx];
+      const s = currentSample;
       const sign = Math.sign(closest.lateral);
       r.x = s.x + s.nx * sign * barrierLimit;
       r.y = s.y + s.ny * sign * barrierLimit;
@@ -816,11 +895,12 @@ export class RaceEngine {
     r.braking = false;
     r.reversing = false;
 
-    const topCap = r.nitroActive ? maxPxSpeed * 1.24 : maxPxSpeed;
-    const activeAccel = r.nitroActive ? accelForce * 1.55 : accelForce;
+    const effectiveDrive = throttle || r.nitroActive;
+    const topCap = r.nitroActive ? maxPxSpeed * 1.34 : maxPxSpeed;
+    const activeAccel = r.nitroActive ? accelForce * 1.85 : accelForce;
 
-    if (throttle) {
-      const ratio = Math.max(0.15, 1 - Math.max(0, fwdSpeed) / (topCap * 1.05));
+    if (effectiveDrive) {
+      const ratio = Math.max(0.2, 1 - Math.max(0, fwdSpeed) / (topCap * 1.06));
       fwdSpeed += activeAccel * ratio * dt;
     }
     if (brake) {
@@ -828,34 +908,34 @@ export class RaceEngine {
         fwdSpeed -= brakeForce * dt;
         r.braking = true;
       } else {
-        fwdSpeed = Math.max(-165, fwdSpeed - accelForce * 0.45 * dt);
+        fwdSpeed = Math.max(-185, fwdSpeed - accelForce * 0.55 * dt);
         r.reversing = true;
       }
     }
 
     // Rolling drag + off-road drag
-    const drag = offRoad ? 1.85 : throttle ? 0.35 : 0.85;
+    const drag = offRoad ? 1.85 : effectiveDrive ? 0.3 : 0.82;
     fwdSpeed *= Math.max(0, 1 - drag * dt);
     if (fwdSpeed > topCap) {
       fwdSpeed += (topCap - fwdSpeed) * Math.min(1, dt * 4);
     }
 
-    // Steering & Drift Physics
+    // Responsive Steering & Drift Physics
     const speedMag = Math.hypot(fwdSpeed, latSpeed);
-    const turnRateBase = 2.0 + (r.stats.handling / 100) * 1.25;
-    const speedSteerScale = Math.min(1, speedMag / 140) * (1 - Math.min(0.32, (speedMag / 750) * 0.32));
+    const turnRateBase = 2.25 + (r.stats.handling / 100) * 1.35;
+    const speedSteerScale = Math.min(1, speedMag / 95) * (1 - Math.min(0.28, (speedMag / 860) * 0.28));
     const dirSign = fwdSpeed >= -5 ? 1 : -1;
 
-    const targetWheelSteer = steerInput * 0.42;
-    r.steerAngle += (targetWheelSteer - r.steerAngle) * Math.min(1, dt * 14);
+    const targetWheelSteer = steerInput * 0.44;
+    r.steerAngle += (targetWheelSteer - r.steerAngle) * Math.min(1, dt * 18);
 
-    const driftBoostTurn = handbrake ? 1.32 : 1.0;
+    const driftBoostTurn = handbrake ? 1.36 : 1.0;
     r.angle += steerInput * turnRateBase * speedSteerScale * driftBoostTurn * dirSign * dt;
 
     // Lateral Grip
     const surfaceGrip = this.env.gripMultiplier * (offRoad ? 0.68 : 1.0);
-    const baseGrip = (5.2 + (r.stats.handling / 100) * 4.5) * surfaceGrip;
-    const activeGrip = handbrake ? baseGrip * 0.24 : baseGrip;
+    const baseGrip = (5.6 + (r.stats.handling / 100) * 4.6) * surfaceGrip;
+    const activeGrip = handbrake ? baseGrip * 0.22 : baseGrip;
     latSpeed *= Math.max(0, 1 - Math.min(0.98, activeGrip * dt));
 
     const newFwdX = Math.cos(r.angle);
@@ -926,6 +1006,23 @@ export class RaceEngine {
           maxLife: 0.35,
           color: '#BAE6FD',
           kind: 'spray',
+        });
+      }
+
+      // Nitro exhaust embers & slipstream motion particles
+      if (r.nitroActive && Math.random() < 0.85) {
+        this.particles.push({
+          x: rearX - newFwdX * 14 + (Math.random() - 0.5) * 12,
+          y: rearY - newFwdY * 14 + (Math.random() - 0.5) * 12,
+          vx: -newFwdX * 220 + (Math.random() - 0.5) * 45,
+          vy: -newFwdY * 220 + (Math.random() - 0.5) * 45,
+          size: 3.5 + Math.random() * 2.5,
+          grow: -4,
+          alpha: 0.9,
+          life: 0.24,
+          maxLife: 0.24,
+          color: Math.random() > 0.4 ? '#38BDF8' : '#F59E0B',
+          kind: 'spark',
         });
       }
     }
@@ -1340,6 +1437,8 @@ export class RaceEngine {
           : this.config.mode === 'traffic_challenge'
             ? this.env.silverTimeSec * (this.config.laps / this.env.defaultLaps) * 1.12
             : undefined,
+      sectionType: this.track.samples[p.sampleIdx].sectionType,
+      inputState: { ...this.playerInputState },
     });
   }
 
@@ -1510,60 +1609,116 @@ export class RaceEngine {
 
   private renderRoad(ctx: CanvasRenderingContext2D): void {
     const samples = this.track.samples;
-    const rw = this.track.roadWidth;
+    const n = samples.length;
 
-    const traceCenterline = () => {
+    // Helper to draw variable-width closed ribbon segments
+    const fillVariableRibbon = (extraWidth: number, color: string) => {
+      ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.moveTo(samples[0].x, samples[0].y);
-      for (let i = 1; i < samples.length; i++) {
-        ctx.lineTo(samples[i].x, samples[i].y);
+      for (let i = 0; i < n; i++) {
+        const s = samples[i];
+        const hw = s.width * 0.5 + extraWidth;
+        const x = s.x + s.nx * hw;
+        const y = s.y + s.ny * hw;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      for (let i = n - 1; i >= 0; i--) {
+        const s = samples[i];
+        const hw = s.width * 0.5 + extraWidth;
+        ctx.lineTo(s.x - s.nx * hw, s.y - s.ny * hw);
       }
       ctx.closePath();
+      ctx.fill();
     };
 
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
+    // Bridge under-water / canyon backdrop on bridge sections
+    for (let i = 0; i < n; i += 2) {
+      const s = samples[i];
+      if (s.sectionType !== 'bridge') continue;
+      const next = samples[(i + 2) % n];
+      ctx.save();
+      ctx.strokeStyle = this.env.id === 'mountain' ? '#1C1917' : '#082F49';
+      ctx.lineWidth = s.width + 260;
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(next.x, next.y);
+      ctx.stroke();
+      ctx.restore();
+    }
 
-    // Outer shoulder / sand / barrier apron
-    traceCenterline();
-    ctx.strokeStyle = this.env.shoulderColor;
-    ctx.lineWidth = rw + 48;
-    ctx.stroke();
+    // Outer shoulder / barrier apron
+    fillVariableRibbon(24, this.env.shoulderColor);
 
     // Alternating rumble curbs
-    traceCenterline();
-    ctx.strokeStyle = this.env.curbSecondary;
-    ctx.lineWidth = rw + 18;
-    ctx.stroke();
-
-    ctx.save();
-    traceCenterline();
-    ctx.strokeStyle = this.env.curbPrimary;
-    ctx.lineWidth = rw + 18;
-    ctx.setLineDash([28, 28]);
-    ctx.stroke();
-    ctx.restore();
+    fillVariableRibbon(9, this.env.curbSecondary);
+    for (let i = 0; i < n; i++) {
+      if (i % 4 < 2) {
+        const s1 = samples[i];
+        const s2 = samples[(i + 1) % n];
+        const hw1 = s1.width * 0.5 + 9;
+        const hw2 = s2.width * 0.5 + 9;
+        ctx.fillStyle = this.env.curbPrimary;
+        ctx.beginPath();
+        ctx.moveTo(s1.x + s1.nx * hw1, s1.y + s1.ny * hw1);
+        ctx.lineTo(s2.x + s2.nx * hw2, s2.y + s2.ny * hw2);
+        ctx.lineTo(s2.x - s2.nx * hw2, s2.y - s2.ny * hw2);
+        ctx.lineTo(s1.x - s1.nx * hw1, s1.y - s1.ny * hw1);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
 
     // Main asphalt surface
-    traceCenterline();
-    ctx.strokeStyle = this.env.asphaltColor;
-    ctx.lineWidth = rw;
-    ctx.stroke();
+    fillVariableRibbon(0, this.env.asphaltColor);
+
+    // Section-specific deck overlays (Bridge steel rails & Tunnel walls)
+    for (let i = 0; i < n; i++) {
+      const s = samples[i];
+      const next = samples[(i + 1) % n];
+      if (s.sectionType === 'bridge') {
+        const hw = s.width * 0.5 + 4;
+        ctx.strokeStyle = '#94A3B8';
+        ctx.lineWidth = 4;
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(s.x + s.nx * hw * side, s.y + s.ny * hw * side);
+          ctx.lineTo(next.x + next.nx * (next.width * 0.5 + 4) * side, next.y + next.ny * (next.width * 0.5 + 4) * side);
+          ctx.stroke();
+        }
+        if (i % 6 === 0) {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(s.x - s.nx * (s.width * 0.5), s.y - s.ny * (s.width * 0.5));
+          ctx.lineTo(s.x + s.nx * (s.width * 0.5), s.y + s.ny * (s.width * 0.5));
+          ctx.stroke();
+        }
+      } else if (s.sectionType === 'tunnel') {
+        const hw = s.width * 0.5 + 14;
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 14;
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(s.x + s.nx * hw * side, s.y + s.ny * hw * side);
+          ctx.lineTo(next.x + next.nx * (next.width * 0.5 + 14) * side, next.y + next.ny * (next.width * 0.5 + 14) * side);
+          ctx.stroke();
+        }
+      }
+    }
 
     // Wet sheen on coastal & nightlife tracks
     if (this.env.roadCondition === 'wet') {
-      traceCenterline();
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
-      ctx.lineWidth = rw * 0.65;
-      ctx.stroke();
+      fillVariableRibbon(-this.track.roadWidth * 0.16, 'rgba(148, 163, 184, 0.08)');
     }
 
-    // Road edge solid white/yellow lines
+    // Road edge solid lines
     for (const side of [-1, 1]) {
-      const off = (rw * 0.5) - 7;
       ctx.beginPath();
-      for (let i = 0; i < samples.length; i++) {
+      for (let i = 0; i < n; i++) {
         const s = samples[i];
+        const off = s.width * 0.5 - 7;
         const px = s.x + s.nx * off * side;
         const py = s.y + s.ny * off * side;
         if (i === 0) ctx.moveTo(px, py);
@@ -1577,7 +1732,10 @@ export class RaceEngine {
 
     // Center dashed lane dividers
     ctx.save();
-    traceCenterline();
+    ctx.beginPath();
+    ctx.moveTo(samples[0].x, samples[0].y);
+    for (let i = 1; i < n; i++) ctx.lineTo(samples[i].x, samples[i].y);
+    ctx.closePath();
     ctx.strokeStyle = this.env.asphaltStripeColor;
     ctx.globalAlpha = 0.55;
     ctx.lineWidth = this.env.lanes >= 4 ? 3.5 : 2.5;
@@ -1587,11 +1745,11 @@ export class RaceEngine {
 
     if (this.env.lanes >= 4) {
       for (const side of [-1, 1]) {
-        const off = rw * 0.25;
         ctx.save();
         ctx.beginPath();
-        for (let i = 0; i < samples.length; i++) {
+        for (let i = 0; i < n; i++) {
           const s = samples[i];
+          const off = s.width * 0.25;
           const px = s.x + s.nx * off * side;
           const py = s.y + s.ny * off * side;
           if (i === 0) ctx.moveTo(px, py);
@@ -1608,16 +1766,17 @@ export class RaceEngine {
 
     // Start / Finish Checkered Line at sample 0
     const s0 = samples[0];
+    const s0w = s0.width;
     ctx.save();
     ctx.translate(s0.x, s0.y);
     ctx.rotate(Math.atan2(s0.ty, s0.tx));
     const cols = 2;
-    const rows = Math.floor(rw / 14);
-    const cellH = rw / rows;
+    const rows = Math.floor(s0w / 14);
+    const cellH = s0w / rows;
     for (let c = 0; c < cols; c++) {
       for (let r = 0; r < rows; r++) {
         ctx.fillStyle = (c + r) % 2 === 0 ? '#F9FAFB' : '#111827';
-        ctx.fillRect(-10 + c * 10, -rw * 0.5 + r * cellH, 10, cellH);
+        ctx.fillRect(-10 + c * 10, -s0w * 0.5 + r * cellH, 10, cellH);
       }
     }
     ctx.restore();
@@ -1865,20 +2024,28 @@ export class RaceEngine {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // High-speed & Nitro radial speed lines
+    // High-speed & Nitro radial speed lines + edge boost vignette
     const player = this.racers[0];
     const speed = Math.hypot(player.vx, player.vy);
+    if (player.nitroActive) {
+      const nitroVig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.34, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+      nitroVig.addColorStop(0, 'rgba(56, 189, 248, 0)');
+      nitroVig.addColorStop(1, 'rgba(14, 165, 233, 0.22)');
+      ctx.fillStyle = nitroVig;
+      ctx.fillRect(0, 0, w, h);
+    }
+
     if (this.settings.showSpeedLines && (player.nitroActive || speed > 440)) {
-      const intensity = player.nitroActive ? 0.38 : Math.min(0.25, (speed - 440) / 400);
+      const intensity = player.nitroActive ? 0.52 : Math.min(0.28, (speed - 440) / 380);
       ctx.save();
       ctx.strokeStyle = player.nitroActive ? `rgba(56, 189, 248, ${intensity})` : `rgba(255, 255, 255, ${intensity})`;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = player.nitroActive ? 2.1 : 1.6;
       const cx = w * 0.5;
       const cy = h * 0.5;
-      const rInner = Math.min(w, h) * 0.34;
-      const rOuter = Math.max(w, h) * 0.72;
-      const count = 24;
-      const phase = performance.now() * 0.015;
+      const rInner = Math.min(w, h) * (player.nitroActive ? 0.29 : 0.35);
+      const rOuter = Math.max(w, h) * 0.74;
+      const count = player.nitroActive ? 34 : 22;
+      const phase = performance.now() * 0.02;
       for (let i = 0; i < count; i++) {
         const ang = (i / count) * Math.PI * 2 + (phase % 0.25);
         const startR = rInner + ((i * 37) % 45);

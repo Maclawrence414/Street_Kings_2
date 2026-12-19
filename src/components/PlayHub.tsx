@@ -25,8 +25,8 @@ const MODE_ICON_MAP: Record<GameModeId, typeof Flag> = {
 
 export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
   const [selectedMode, setSelectedMode] = useState<GameModeId>('quick_race');
-  const [selectedEnv, setSelectedEnv] = useState<EnvironmentId>('downtown');
-  const [laps, setLaps] = useState<number>(3);
+  const [selectedEnv, setSelectedEnv] = useState<EnvironmentId>('suburban');
+  const [laps, setLaps] = useState<number>(2);
   const [difficulty, setDifficulty] = useState<'Rookie' | 'Pro' | 'Elite' | 'King'>('Pro');
   const [selectedRivalId, setSelectedRivalId] = useState<string>(RIVALS[0].id);
 
@@ -59,7 +59,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
       onStartRace({
         mode: 'rival_battle',
         environmentId: rival.districtId,
-        laps: 3,
+        laps: rival.tier >= 5 ? 4 : 3,
         difficulty: rival.tier >= 5 ? 'King' : rival.tier >= 3 ? 'Elite' : 'Pro',
         rivalId: rival.id,
       });
@@ -102,13 +102,13 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
         <div className="relative z-10 w-full p-6 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div className="max-w-2xl space-y-2.5">
             <p className="text-xs font-medium tracking-wide text-amber-400">
-              Underground Racing Circuit · 8 Districts · {save.defeatedRivals.length}/{RIVALS.length} Rivals Defeated
+              Underground Racing Circuit · 8 Extended Districts · {save.defeatedRivals.length}/{RIVALS.length} Rivals Defeated
             </p>
             <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-white leading-none text-balance">
               Own the asphalt. Claim the Street King crown.
             </h1>
             <p className="text-sm sm:text-base text-slate-300 max-w-xl">
-              Build your machine in the tuning bay, out-drift rivals across eight distinct districts, and rise from unknown contender to undisputed champion.
+              Build your machine in the tuning bay, unleash instant nitro across bridges and tunnels, and rise from unknown contender to undisputed champion.
             </p>
           </div>
 
@@ -221,7 +221,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                         <div className="flex items-center gap-3 text-xs text-slate-400">
                           <span>{champ.tier} Series</span>
                           <span>·</span>
-                          <span>3 Races</span>
+                          <span>3 Extended Races</span>
                           {won && <span className="text-emerald-400 font-semibold">· Trophy Won</span>}
                         </div>
                         <h4 className="font-display text-xl font-bold text-white">{champ.name}</h4>
@@ -328,7 +328,6 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                       onClick={() => {
                         soundEngine.playUiClick();
                         setSelectedEnv(env.id);
-                        setLaps(env.defaultLaps);
                       }}
                       className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
                         locked
@@ -365,23 +364,30 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
           {selectedMode !== 'career' && selectedMode !== 'championship' && selectedMode !== 'rival_battle' && (
             <div className="space-y-4">
               <div>
-                <label className="block text-xs text-slate-400 mb-2">Laps</label>
-                <div className="grid grid-cols-4 gap-2">
-                  {[1, 2, 3, 5].map((l) => (
+                <label className="block text-xs text-slate-400 mb-2">Race Distance & Target Duration</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { label: 'Short', sub: '2–3 min', val: 2 },
+                    { label: 'Medium', sub: '4–6 min', val: 4 },
+                    { label: 'Long', sub: '7–10 min', val: 6 },
+                  ].map((preset) => (
                     <button
-                      key={l}
+                      key={preset.label}
                       type="button"
                       onClick={() => {
                         soundEngine.playUiClick();
-                        setLaps(l);
+                        setLaps(preset.val);
                       }}
-                      className={`py-2 text-xs font-mono-tabular font-bold rounded-md border cursor-pointer transition-colors ${
-                        laps === l
+                      className={`py-2 px-2 rounded-md border cursor-pointer transition-colors text-center ${
+                        laps === preset.val
                           ? 'bg-amber-500 text-black border-amber-500'
                           : 'bg-[#0E1118] text-slate-300 border-white/10 hover:border-white/25'
                       }`}
                     >
-                      {l} {l === 1 ? 'Lap' : 'Laps'}
+                      <div className="text-xs font-bold">{preset.label}</div>
+                      <div className={`text-[10px] font-mono-tabular ${laps === preset.val ? 'text-black/75' : 'text-slate-400'}`}>
+                        {preset.val} Laps · {preset.sub}
+                      </div>
                     </button>
                   ))}
                 </div>
@@ -445,7 +451,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
           </button>
 
           <p className="text-[11px] text-slate-400 text-center">
-            Controls: WASD / Arrows · Space Drift · Shift Nitro · R Recover
+            W/↑ Gas · S/↓ Brake · A/D Steer · SPACE Nitro · Shift Drift · R Recover
           </p>
         </div>
       </section>

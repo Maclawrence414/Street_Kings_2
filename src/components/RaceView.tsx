@@ -1,4 +1,4 @@
-import { Pause, Play, RotateCcw, Trophy } from 'lucide-react';
+import { ArrowUp, CircleStop, Flame, Pause, Play, RotateCcw, Trophy, Wind } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { ENVIRONMENTS } from '../data/environments';
@@ -199,6 +199,30 @@ export function RaceView({
                 <span className="text-amber-400 font-bold">{formatTime(hud.targetTimeSec)}</span>
               </div>
             )}
+            {hud.sectionType !== 'normal' && (
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular pt-1 border-t border-white/10">
+                <span className="text-slate-400">SECTOR</span>
+                <span
+                  className={
+                    hud.sectionType === 'highway'
+                      ? 'text-sky-400 font-semibold'
+                      : hud.sectionType === 'tunnel'
+                        ? 'text-amber-300 font-semibold'
+                        : hud.sectionType === 'bridge'
+                          ? 'text-cyan-300 font-semibold'
+                          : 'text-orange-400 font-semibold'
+                  }
+                >
+                  {hud.sectionType === 'highway'
+                    ? 'HIGHWAY'
+                    : hud.sectionType === 'tunnel'
+                      ? 'TUNNEL'
+                      : hud.sectionType === 'bridge'
+                        ? 'BRIDGE'
+                        : 'NARROW'}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Top-Center: Countdown & Event Banners */}
@@ -253,11 +277,11 @@ export function RaceView({
 
       {/* Bottom HUD: Live Drift Counter (Left) & Speedometer / Nitro / Durability (Right) */}
       {hud && !result && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-4 sm:p-5 flex items-end justify-between gap-4">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3 sm:p-5 flex items-end justify-between gap-4 z-10">
           {/* Bottom-Left: Active Drift / Near Miss */}
-          <div className={showTouchControls ? 'mb-36 sm:mb-40' : ''}>
+          <div className={showTouchControls ? 'mb-36 sm:mb-40' : 'mb-16 sm:mb-0'}>
             {(hud.activeDriftPoints > 25 || hud.driftScore > 0) && (
-              <div className="bg-[#0B0D11]/80 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2.5 space-y-0.5">
+              <div className="bg-[#0B0D11]/82 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2.5 space-y-0.5">
                 <div className="text-[11px] text-slate-400 font-mono-tabular">
                   TOTAL DRIFT: <span className="text-white font-bold">{hud.driftScore.toLocaleString()}</span>
                 </div>
@@ -271,10 +295,12 @@ export function RaceView({
           </div>
 
           {/* Bottom-Right: Tachometer, Speed, Nitro & Durability */}
-          <div className={`${showTouchControls ? 'mb-36 sm:mb-40' : ''} bg-[#0B0D11]/82 backdrop-blur-md border border-white/10 rounded-xl px-5 py-3.5 min-w-[235px] space-y-2.5`}>
+          <div
+            className={`${showTouchControls ? 'mb-36 sm:mb-40' : 'mb-16 sm:mb-0'} bg-[#0B0D11]/84 backdrop-blur-md border border-white/10 rounded-xl px-4 sm:px-5 py-3 min-w-[215px] sm:min-w-[235px] space-y-2`}
+          >
             <div className="flex items-baseline justify-between gap-4">
               <div>
-                <span className="font-display text-5xl font-extrabold text-white font-mono-tabular leading-none">
+                <span className="font-display text-4xl sm:text-5xl font-extrabold text-white font-mono-tabular leading-none">
                   {hud.speedKmh}
                 </span>
                 <span className="text-xs text-slate-400 ml-1.5">KM/H</span>
@@ -333,75 +359,181 @@ export function RaceView({
         </div>
       )}
 
-      {/* Responsive Mobile Touch Controls */}
-      {showTouchControls && !paused && !result && (
-        <div className="absolute inset-x-0 bottom-0 p-4 flex items-end justify-between pointer-events-none z-20">
-          {/* Left Side: Steer Left / Right */}
-          <div className="flex items-center gap-3 pointer-events-auto">
-            <button
-              type="button"
-              onPointerDown={() => setTouchKey('left', true)}
-              onPointerUp={() => setTouchKey('left', false)}
-              onPointerCancel={() => setTouchKey('left', false)}
-              onPointerLeave={() => setTouchKey('left', false)}
-              className="w-16 h-16 rounded-2xl bg-[#0B0D11]/75 active:bg-amber-500 active:text-black border border-white/20 text-white font-display text-2xl font-bold flex items-center justify-center touch-none"
-            >
-              ◀
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => setTouchKey('right', true)}
-              onPointerUp={() => setTouchKey('right', false)}
-              onPointerCancel={() => setTouchKey('right', false)}
-              onPointerLeave={() => setTouchKey('right', false)}
-              className="w-16 h-16 rounded-2xl bg-[#0B0D11]/75 active:bg-amber-500 active:text-black border border-white/20 text-white font-display text-2xl font-bold flex items-center justify-center touch-none"
-            >
-              ▶
-            </button>
-          </div>
+      {/* Always-Visible Dedicated On-Screen Racing Action Buttons (PC + Touch) */}
+      {hud && !paused && !result && (
+        <div
+          className={`absolute inset-x-0 bottom-0 p-3 sm:p-4 flex items-end pointer-events-none z-20 ${
+            showTouchControls ? 'justify-between' : 'justify-center'
+          }`}
+        >
+          {/* Touch Steering Left / Right (Mobile & Touch Mode) */}
+          {showTouchControls && (
+            <div className="flex items-center gap-2.5 sm:gap-3 pointer-events-auto">
+              <button
+                type="button"
+                aria-label="Steer Left"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setTouchKey('left', true);
+                }}
+                onPointerUp={() => setTouchKey('left', false)}
+                onPointerCancel={() => setTouchKey('left', false)}
+                onPointerLeave={() => setTouchKey('left', false)}
+                className={`w-16 h-16 rounded-2xl border font-display text-2xl font-bold flex items-center justify-center touch-none cursor-pointer transition-colors ${
+                  hud.inputState.left
+                    ? 'bg-amber-500 text-black border-amber-300'
+                    : 'bg-[#0B0D11]/80 text-white border-white/20 hover:border-white/40'
+                }`}
+              >
+                ◀
+              </button>
+              <button
+                type="button"
+                aria-label="Steer Right"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setTouchKey('right', true);
+                }}
+                onPointerUp={() => setTouchKey('right', false)}
+                onPointerCancel={() => setTouchKey('right', false)}
+                onPointerLeave={() => setTouchKey('right', false)}
+                className={`w-16 h-16 rounded-2xl border font-display text-2xl font-bold flex items-center justify-center touch-none cursor-pointer transition-colors ${
+                  hud.inputState.right
+                    ? 'bg-amber-500 text-black border-amber-300'
+                    : 'bg-[#0B0D11]/80 text-white border-white/20 hover:border-white/40'
+                }`}
+              >
+                ▶
+              </button>
+            </div>
+          )}
 
-          {/* Right Side: Drift, Nitro, Brake, Gas */}
-          <div className="grid grid-cols-2 gap-2.5 pointer-events-auto">
+          {/* Dedicated Vehicle Action Buttons: NITRO, DRIFT, BRAKE, RECOVER (+ GAS in touch mode) */}
+          <div
+            className={`pointer-events-auto flex items-end gap-2 ${
+              showTouchControls ? 'flex-wrap justify-end max-w-[230px] sm:max-w-none' : 'bg-[#0B0D11]/80 backdrop-blur-md border border-white/10 rounded-2xl p-1.5'
+            }`}
+          >
+            {/* NITRO Button */}
             <button
               type="button"
-              onPointerDown={() => setTouchKey('drift', true)}
-              onPointerUp={() => setTouchKey('drift', false)}
-              onPointerCancel={() => setTouchKey('drift', false)}
-              onPointerLeave={() => setTouchKey('drift', false)}
-              className="w-16 h-12 rounded-xl bg-[#0B0D11]/75 active:bg-emerald-500 active:text-black border border-white/20 text-white text-xs font-bold touch-none"
-            >
-              DRIFT
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => setTouchKey('nitro', true)}
+              aria-label="Activate Nitro"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setTouchKey('nitro', true);
+              }}
               onPointerUp={() => setTouchKey('nitro', false)}
               onPointerCancel={() => setTouchKey('nitro', false)}
               onPointerLeave={() => setTouchKey('nitro', false)}
-              className="w-16 h-12 rounded-xl bg-sky-500/25 active:bg-sky-400 active:text-black border border-sky-400/50 text-sky-300 text-xs font-bold touch-none"
+              className={`relative overflow-hidden min-w-[78px] sm:min-w-[88px] h-13 sm:h-14 px-3 rounded-xl border flex flex-col items-center justify-center gap-0.5 touch-none cursor-pointer transition-colors ${
+                hud.nitroActive || hud.inputState.nitro
+                  ? 'bg-sky-400 text-black border-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.55)]'
+                  : hud.nitroNorm > 0.08
+                    ? 'bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border-sky-400/50'
+                    : 'bg-[#11151E]/90 text-slate-500 border-white/10'
+              }`}
             >
-              NITRO
+              <div
+                className="absolute bottom-0 left-0 h-1 bg-sky-300/80 transition-all duration-75"
+                style={{ width: `${Math.round(hud.nitroNorm * 100)}%` }}
+              />
+              <div className="flex items-center gap-1.5">
+                <Flame className="w-4 h-4 shrink-0" />
+                <span className="font-display text-xs font-extrabold tracking-wide">NITRO</span>
+              </div>
+              {!showTouchControls && <span className="text-[9px] font-mono-tabular opacity-75">SPACE</span>}
             </button>
+
+            {/* DRIFT / Handbrake Button */}
             <button
               type="button"
-              onPointerDown={() => setTouchKey('brake', true)}
+              aria-label="Handbrake Drift"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setTouchKey('drift', true);
+              }}
+              onPointerUp={() => setTouchKey('drift', false)}
+              onPointerCancel={() => setTouchKey('drift', false)}
+              onPointerLeave={() => setTouchKey('drift', false)}
+              className={`min-w-[72px] sm:min-w-[80px] h-13 sm:h-14 px-2.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 touch-none cursor-pointer transition-colors ${
+                hud.inputState.drift || hud.isDrifting
+                  ? 'bg-emerald-500 text-black border-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.45)]'
+                  : 'bg-[#11151E]/88 hover:bg-[#19202D] text-slate-100 border-white/15'
+              }`}
+            >
+              <div className="flex items-center gap-1">
+                <Wind className="w-4 h-4 shrink-0" />
+                <span className="font-display text-xs font-extrabold tracking-wide">DRIFT</span>
+              </div>
+              {!showTouchControls && <span className="text-[9px] font-mono-tabular opacity-70">SHIFT</span>}
+            </button>
+
+            {/* BRAKE Button */}
+            <button
+              type="button"
+              aria-label="Brake or Reverse"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setTouchKey('brake', true);
+              }}
               onPointerUp={() => setTouchKey('brake', false)}
               onPointerCancel={() => setTouchKey('brake', false)}
               onPointerLeave={() => setTouchKey('brake', false)}
-              className="w-16 h-14 rounded-xl bg-red-500/25 active:bg-red-500 active:text-white border border-red-400/40 text-red-200 text-xs font-bold touch-none"
+              className={`min-w-[72px] sm:min-w-[80px] h-13 sm:h-14 px-2.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 touch-none cursor-pointer transition-colors ${
+                hud.inputState.brake
+                  ? 'bg-red-500 text-white border-red-300 shadow-[0_0_16px_rgba(239,68,68,0.45)]'
+                  : 'bg-red-500/15 hover:bg-red-500/25 text-red-200 border-red-400/35'
+              }`}
             >
-              BRAKE
+              <div className="flex items-center gap-1">
+                <CircleStop className="w-4 h-4 shrink-0" />
+                <span className="font-display text-xs font-extrabold tracking-wide">BRAKE</span>
+              </div>
+              {!showTouchControls && <span className="text-[9px] font-mono-tabular opacity-75">S / ↓</span>}
             </button>
+
+            {/* RECOVER Button */}
             <button
               type="button"
-              onPointerDown={() => setTouchKey('throttle', true)}
-              onPointerUp={() => setTouchKey('throttle', false)}
-              onPointerCancel={() => setTouchKey('throttle', false)}
-              onPointerLeave={() => setTouchKey('throttle', false)}
-              className="w-16 h-14 rounded-xl bg-amber-500/30 active:bg-amber-500 active:text-black border border-amber-400/60 text-amber-300 text-xs font-bold touch-none"
+              aria-label="Recover Car to Track"
+              onClick={() => engineRef.current?.triggerRecover()}
+              className="min-w-[68px] sm:min-w-[76px] h-13 sm:h-14 px-2.5 rounded-xl border bg-[#11151E]/88 hover:bg-[#19202D] active:bg-amber-500 active:text-black text-slate-200 border-white/15 flex flex-col items-center justify-center gap-0.5 touch-none cursor-pointer transition-colors"
             >
-              GAS
+              <div className="flex items-center gap-1">
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span className="font-display text-xs font-bold tracking-wide">FIX</span>
+              </div>
+              {!showTouchControls && <span className="text-[9px] font-mono-tabular opacity-70">R</span>}
             </button>
+
+            {/* Touch GAS Button (Mobile & Touch Mode) */}
+            {showTouchControls && (
+              <button
+                type="button"
+                aria-label="Accelerate Gas"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setTouchKey('throttle', true);
+                }}
+                onPointerUp={() => setTouchKey('throttle', false)}
+                onPointerCancel={() => setTouchKey('throttle', false)}
+                onPointerLeave={() => setTouchKey('throttle', false)}
+                className={`w-18 h-14 px-3 rounded-xl border flex flex-col items-center justify-center gap-0.5 touch-none cursor-pointer transition-colors ${
+                  hud.inputState.throttle
+                    ? 'bg-amber-500 text-black border-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.5)]'
+                    : 'bg-amber-500/25 text-amber-200 border-amber-400/55'
+                }`}
+              >
+                <ArrowUp className="w-4 h-4 shrink-0" />
+                <span className="font-display text-xs font-extrabold tracking-wide">GAS</span>
+              </button>
+            )}
           </div>
         </div>
       )}
