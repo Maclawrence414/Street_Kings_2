@@ -1,5 +1,6 @@
 import { CheckCircle2, Crown, Lock, MapPin, Star, Swords, Trophy } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { musicPlayer } from '../audio/musicPlayer';
 import { soundEngine } from '../audio/soundEngine';
 import { CARS, createDefaultCustomization } from '../data/cars';
 import { ENVIRONMENTS } from '../data/environments';
@@ -33,6 +34,11 @@ function getCareerRank(rep: number, defeatedCount: number): { title: string; nex
 
 export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
   const [subTab, setSubTab] = useState<CareerTab>('journey');
+
+  useEffect(() => {
+    const nextSection = subTab === 'rivals' ? 'rival' : subTab === 'championships' ? 'championship' : 'career';
+    musicPlayer.setSection(nextSection);
+  }, [subTab]);
 
   const careerRank = useMemo(
     () => getCareerRank(save.reputation, save.defeatedRivals.length),

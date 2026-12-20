@@ -1744,19 +1744,29 @@ export class RaceEngine {
       });
       ctx.restore();
 
-      // Clean floating nametag above rival/AI/online racers
-      if (!r.isPlayer) {
-        const label = r.isRemote && !r.connected ? `${r.name} (RECONNECTING)` : r.isRemote && r.dnf ? `${r.name} (DNF)` : r.name;
+      // Clean floating nickname above vehicles (all opponents + local player in multiplayer)
+      if (!r.isPlayer || this.config.multiplayer) {
+        const label =
+          r.isRemote && !r.connected
+            ? `${r.name} (RECONNECTING)`
+            : r.isRemote && r.dnf
+              ? `${r.name} (DNF)`
+              : r.name;
         ctx.save();
-        ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillStyle = r.isRemote && !r.connected ? 'rgba(127, 29, 29, 0.85)' : 'rgba(11, 13, 17, 0.78)';
+        ctx.fillStyle =
+          r.isRemote && !r.connected
+            ? 'rgba(127, 29, 29, 0.88)'
+            : r.isPlayer
+              ? 'rgba(245, 158, 11, 0.92)'
+              : 'rgba(11, 13, 17, 0.82)';
         const tw = ctx.measureText(label).width + 14;
         ctx.beginPath();
-        ctx.roundRect(r.x - tw * 0.5, r.y - 50, tw, 18, 4);
+        ctx.roundRect(r.x - tw * 0.5, r.y - 52, tw, 18, 4);
         ctx.fill();
-        ctx.fillStyle = r.isRemote ? '#FCD34D' : '#F3F4F6';
-        ctx.fillText(label, r.x, r.y - 37);
+        ctx.fillStyle = r.isPlayer ? '#0B0D11' : r.isRemote ? '#FCD34D' : '#F3F4F6';
+        ctx.fillText(label, r.x, r.y - 39);
         ctx.restore();
       }
     }

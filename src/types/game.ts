@@ -239,10 +239,26 @@ export interface ChampionshipDefinition {
   difficulty: 'Rookie' | 'Pro' | 'Elite' | 'King';
 }
 
+export type MusicCategory = 'all' | 'pop' | 'rock';
+export type MusicRepeatMode = 'all' | 'one' | 'off';
+export type GameAudioSection =
+  | 'hub'
+  | 'showroom'
+  | 'garage'
+  | 'career'
+  | 'rival'
+  | 'championship'
+  | 'race'
+  | 'victory';
+
 export interface GameSettings {
   masterVolume: number;
   sfxVolume: number;
   musicVolume: number;
+  musicEnabled: boolean;
+  musicCategory: MusicCategory;
+  musicShuffle: boolean;
+  musicRepeat: MusicRepeatMode;
   touchControls: 'auto' | 'always' | 'off';
   particleQuality: 'high' | 'medium' | 'low';
   showSpeedLines: boolean;
@@ -269,14 +285,26 @@ export type DriverOutfitStyle =
   | 'pro_race_suit'
   | 'hoodie_tech'
   | 'leather_moto'
-  | 'cyber_carbon';
+  | 'cyber_carbon'
+  | 'varsity_luxe'
+  | 'tactical_shell'
+  | 'track_windbreaker';
 
 export type DriverPantsStyle = 'cargo_street' | 'slim_denim' | 'race_trousers' | 'track_joggers';
 export type DriverShoeStyle = 'street_sneakers' | 'high_tops' | 'racing_boots' | 'carbon_kicks';
-export type DriverHairStyle = 'undercut' | 'spiky' | 'slick_back' | 'ponytail' | 'long_flow' | 'buzz';
-export type DriverHeadgearStyle = 'none' | 'street_cap' | 'knit_beanie' | 'visor_helmet';
-export type DriverEyewearStyle = 'none' | 'aviators' | 'sport_shades' | 'tech_goggles';
-export type DriverJewelryStyle = 'none' | 'gold_watch' | 'chrono_watch' | 'gold_chain' | 'watch_and_chain';
+export type DriverHairStyle =
+  | 'undercut'
+  | 'spiky'
+  | 'slick_back'
+  | 'ponytail'
+  | 'long_flow'
+  | 'buzz'
+  | 'braids'
+  | 'mohawk'
+  | 'side_part';
+export type DriverHeadgearStyle = 'none' | 'street_cap' | 'backwards_cap' | 'knit_beanie' | 'visor_helmet' | 'cyber_helmet';
+export type DriverEyewearStyle = 'none' | 'aviators' | 'sport_shades' | 'tech_goggles' | 'neon_visor';
+export type DriverJewelryStyle = 'none' | 'gold_watch' | 'chrono_watch' | 'gold_chain' | 'watch_and_chain' | 'silver_cuban';
 export type DriverAccessoryStyle =
   | 'none'
   | 'aviators'
@@ -336,11 +364,25 @@ export interface DriverBuild {
   defaultCosmetics: DriverCustomization;
 }
 
+export type AvatarCategory =
+  | 'Street Legends'
+  | 'Professional Racers'
+  | 'Underground Racers'
+  | 'Futuristic Drivers'
+  | 'Elite Racers'
+  | 'Rare Avatars'
+  | 'Legendary Avatars';
+
+export type AvatarRarity = 'Common' | 'Uncommon' | 'Rare' | 'Elite' | 'Legendary';
+
 export interface PlayerSaveData {
   cash: number;
   reputation: number;
   xp: number;
   level: number;
+  avatarId?: string;
+  nickname?: string;
+  lastNicknameChangeAt?: number;
   activeCarId: string;
   ownedCars: Record<string, OwnedCarState>;
   activeDriverId: string;
@@ -426,6 +468,7 @@ export interface MultiplayerStats {
 export interface MultiplayerParticipant {
   uid: string;
   username: string;
+  avatarId?: string;
   avatarUrl?: string;
   carId: string;
   carCustom: CarCustomization;
@@ -495,6 +538,7 @@ export interface MultiplayerRacerSync {
 export interface MultiplayerFinishEntry {
   uid: string;
   username: string;
+  avatarId?: string;
   carId: string;
   position: number;
   finishTimeMs: number | null;
@@ -527,6 +571,7 @@ export interface PublicProfileData {
   isPublic: true;
   username: string;
   usernameLower: string;
+  avatarId?: string;
   avatarUrl?: string;
   activeCarId: string;
   activeCarName: string;
@@ -554,6 +599,8 @@ export interface FriendRecord {
   recipientId: string;
   requesterName?: string;
   recipientName?: string;
+  requesterAvatarId?: string;
+  recipientAvatarId?: string;
   status: 'pending' | 'accepted';
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -568,6 +615,7 @@ export interface LeaderboardRecord {
   period: LeaderboardPeriod;
   periodKey: string;
   username: string;
+  avatarId?: string;
   avatarUrl?: string;
   activeCarId: string;
   rankTitle: string;

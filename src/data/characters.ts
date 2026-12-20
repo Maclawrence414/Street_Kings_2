@@ -271,6 +271,9 @@ export const OUTFIT_OPTIONS: { id: DriverOutfitStyle; label: string; tag: string
   { id: 'street_bomber', label: 'Street Bomber Jacket', tag: 'Jacket' },
   { id: 'hoodie_tech', label: 'Tech Fleece Hoodie', tag: 'Hoodie' },
   { id: 'leather_moto', label: 'Armored Moto Jacket', tag: 'Leather' },
+  { id: 'varsity_luxe', label: 'Atelier Varsity Jacket', tag: 'Streetwear' },
+  { id: 'tactical_shell', label: 'Tactical Pit Shell', tag: 'Tech' },
+  { id: 'track_windbreaker', label: 'Night Track Windbreaker', tag: 'Sport' },
   { id: 'pro_race_suit', label: 'FIA Pro Racing Suit', tag: 'Suit' },
   { id: 'cyber_carbon', label: 'Carbon Apex Suit', tag: 'Pro' },
 ];
@@ -284,6 +287,8 @@ export const OUTFIT_COLORS: { name: string; hex: string }[] = [
   { name: 'Alpine White', hex: '#E5E7EB' },
   { name: 'Violet', hex: '#7C3AED' },
   { name: 'Sunset Orange', hex: '#F97316' },
+  { name: 'Titanium', hex: '#475569' },
+  { name: 'Wine Red', hex: '#881337' },
 ];
 
 export const PANTS_OPTIONS: { id: DriverPantsStyle; label: string }[] = [
@@ -314,8 +319,11 @@ export const HAIR_OPTIONS: { id: DriverHairStyle; label: string }[] = [
   { id: 'undercut', label: 'Textured Undercut' },
   { id: 'spiky', label: 'Swept Spikes' },
   { id: 'slick_back', label: 'Classic Slick Back' },
+  { id: 'side_part', label: 'Tailored Side Part' },
   { id: 'ponytail', label: 'High Ponytail' },
   { id: 'long_flow', label: 'Layered Shoulder Flow' },
+  { id: 'braids', label: 'Street Braids' },
+  { id: 'mohawk', label: 'Razor Mohawk' },
   { id: 'buzz', label: 'Clean Track Buzz' },
 ];
 
@@ -326,6 +334,7 @@ export const HAIR_COLORS: { name: string; hex: string }[] = [
   { name: 'Gold Blonde', hex: '#D97706' },
   { name: 'Platinum', hex: '#E5E7EB' },
   { name: 'Midnight Indigo', hex: '#312E81' },
+  { name: 'Crimson Dye', hex: '#9F1239' },
 ];
 
 export const SKIN_TONES: string[] = ['#F7D5BE', '#E8B896', '#D69E78', '#B87B54', '#8C583A', '#5C3824'];
@@ -333,8 +342,10 @@ export const SKIN_TONES: string[] = ['#F7D5BE', '#E8B896', '#D69E78', '#B87B54',
 export const HEADGEAR_OPTIONS: { id: DriverHeadgearStyle; label: string }[] = [
   { id: 'none', label: 'No Headgear' },
   { id: 'street_cap', label: 'Snapback Pit Cap' },
+  { id: 'backwards_cap', label: 'Reversed Street Cap' },
   { id: 'knit_beanie', label: 'Ribbed Knit Beanie' },
   { id: 'visor_helmet', label: 'Full Carbon Helmet' },
+  { id: 'cyber_helmet', label: 'Aero Cyber Helmet' },
 ];
 
 export const EYEWEAR_OPTIONS: { id: DriverEyewearStyle; label: string }[] = [
@@ -342,6 +353,7 @@ export const EYEWEAR_OPTIONS: { id: DriverEyewearStyle; label: string }[] = [
   { id: 'aviators', label: 'Gold-Rim Aviators' },
   { id: 'sport_shades', label: 'Wraparound Sunglasses' },
   { id: 'tech_goggles', label: 'Midnight Visor Goggles' },
+  { id: 'neon_visor', label: 'Refractive Neon Visor' },
 ];
 
 export const JEWELRY_OPTIONS: { id: DriverJewelryStyle; label: string }[] = [
@@ -349,6 +361,7 @@ export const JEWELRY_OPTIONS: { id: DriverJewelryStyle; label: string }[] = [
   { id: 'gold_watch', label: 'Gold Racing Watch' },
   { id: 'chrono_watch', label: 'Steel Chronograph Watch' },
   { id: 'gold_chain', label: 'Cuban Link Chain' },
+  { id: 'silver_cuban', label: 'Platinum Link Chain' },
   { id: 'watch_and_chain', label: 'Watch + Gold Chain' },
 ];
 

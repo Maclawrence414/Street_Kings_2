@@ -79,6 +79,7 @@ const VALID_MODES: MultiplayerModeId[] = [
 
 export interface PlayerIdentityPayload {
   username: string;
+  avatarId?: string;
   avatarUrl?: string;
   carId: string;
   carCustom: CarCustomization;
@@ -233,6 +234,10 @@ function createParticipant(uid: string, profile: PlayerIdentityPayload, isHost: 
   return {
     uid,
     username: sanitizeUsername(profile.username),
+    avatarId:
+      typeof profile.avatarId === 'string' && /^[a-zA-Z0-9_\-]+$/.test(profile.avatarId)
+        ? profile.avatarId.slice(0, 64)
+        : undefined,
     avatarUrl: typeof profile.avatarUrl === 'string' ? profile.avatarUrl.slice(0, 300) : undefined,
     carId,
     carCustom: profile.carCustom,
@@ -357,6 +362,7 @@ function finalizeMultiplayerRace(room: InternalRoom): void {
       return {
         uid: entry.uid,
         username,
+        avatarId: participant?.avatarId,
         carId,
         position,
         finishTimeMs: null,
@@ -400,6 +406,7 @@ function finalizeMultiplayerRace(room: InternalRoom): void {
     return {
       uid: entry.uid,
       username,
+      avatarId: participant?.avatarId,
       carId,
       position,
       finishTimeMs: entry.sync.finishTimeMs,

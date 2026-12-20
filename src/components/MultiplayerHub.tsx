@@ -52,6 +52,7 @@ import {
   PublicProfileData,
   RoomInviteNotice,
 } from '../types/game';
+import { AvatarPortrait } from './AvatarPortrait';
 import { CarPreviewCanvas } from './CarPreviewCanvas';
 import { PublicProfileModal } from './PublicProfileModal';
 
@@ -397,7 +398,14 @@ export function MultiplayerHub({
   const handleSendFriendRequest = async (target: PublicProfileData) => {
     if (!user) return;
     try {
-      await sendFriendRequest(user.uid, identity.username, target.uid, target.username);
+      await sendFriendRequest(
+        user.uid,
+        identity.username,
+        target.uid,
+        target.username,
+        save.avatarId,
+        target.avatarId
+      );
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to send friend request.');
@@ -541,16 +549,19 @@ export function MultiplayerHub({
                       <button
                         type="button"
                         onClick={() => void handleInspectUid(p.uid)}
-                        className="text-left min-w-0 cursor-pointer group"
+                        className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
                       >
-                        <div className="flex items-center gap-1.5">
-                          {p.isHost && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
-                          <span className="font-bold text-sm text-white truncate group-hover:text-amber-300">
-                            {p.username}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-400 truncate">
-                          {pCar.brand} {pCar.name} · {p.rankTitle}
+                        <AvatarPortrait avatarId={p.avatarId} size={34} rounded="lg" showFrame />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            {p.isHost && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                            <span className="font-bold text-sm text-white truncate group-hover:text-amber-300">
+                              {p.username}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {pCar.brand} {pCar.name} · {p.rankTitle}
+                          </div>
                         </div>
                       </button>
 
@@ -773,16 +784,11 @@ export function MultiplayerHub({
       {/* Live Account & Online Status Header */}
       <div className="rounded-2xl bg-[#11151F]/88 backdrop-blur-md border border-white/12 p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
-          {user?.photoURL ? (
-            <img
-              src={user.photoURL}
-              alt={identity.username}
-              referrerPolicy="no-referrer"
-              className="w-12 h-12 rounded-full object-cover border-2 border-amber-500/60"
-            />
+          {user ? (
+            <AvatarPortrait avatarId={save.avatarId} size={52} rounded="xl" showFrame />
           ) : (
-            <div className="w-12 h-12 rounded-full bg-amber-500/15 border border-amber-500/40 flex items-center justify-center font-display text-lg font-extrabold text-amber-400">
-              {user ? identity.username.slice(0, 2).toUpperCase() : <Shield className="w-5 h-5" />}
+            <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center font-display text-lg font-extrabold text-amber-400">
+              <Shield className="w-5 h-5" />
             </div>
           )}
 
@@ -1185,16 +1191,19 @@ export function MultiplayerHub({
                         <button
                           type="button"
                           onClick={() => setInspectedProfile(p)}
-                          className="text-left min-w-0 cursor-pointer"
+                          className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
                         >
-                          <div className="font-bold text-white flex items-center gap-2">
-                            <span
-                              className={`w-2 h-2 rounded-full ${p.isOnline ? 'bg-emerald-400' : 'bg-slate-600'}`}
-                            />
-                            <span>{p.username}</span>
-                          </div>
-                          <div className="text-slate-400">
-                            {p.rankTitle} · {p.racingPoints} PTS · {p.wins}W
+                          <AvatarPortrait avatarId={p.avatarId} size={32} rounded="lg" showFrame />
+                          <div className="min-w-0">
+                            <div className="font-bold text-white flex items-center gap-2">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${p.isOnline ? 'bg-emerald-400' : 'bg-slate-600'}`}
+                              />
+                              <span className="truncate">{p.username}</span>
+                            </div>
+                            <div className="text-slate-400">
+                              {p.rankTitle} · {p.racingPoints} PTS · {p.wins}W
+                            </div>
                           </div>
                         </button>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1250,16 +1259,19 @@ export function MultiplayerHub({
                         <button
                           type="button"
                           onClick={() => void handleInspectUid(otherUid)}
-                          className="text-left min-w-0 cursor-pointer"
+                          className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
                         >
-                          <div className="font-bold text-white flex items-center gap-2">
-                            <span
-                              className={`w-2 h-2 rounded-full ${prof?.isOnline ? 'bg-emerald-400' : 'bg-slate-600'}`}
-                            />
-                            <span>{name}</span>
-                          </div>
-                          <div className="text-slate-400">
-                            {prof ? `${prof.rankTitle} · ${prof.racingPoints} PTS` : 'View profile'}
+                          <AvatarPortrait avatarId={prof?.avatarId} size={32} rounded="lg" showFrame />
+                          <div className="min-w-0">
+                            <div className="font-bold text-white flex items-center gap-2">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${prof?.isOnline ? 'bg-emerald-400' : 'bg-slate-600'}`}
+                              />
+                              <span className="truncate">{name}</span>
+                            </div>
+                            <div className="text-slate-400">
+                              {prof ? `${prof.rankTitle} · ${prof.racingPoints} PTS` : 'View profile'}
+                            </div>
                           </div>
                         </button>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1416,7 +1428,12 @@ export function MultiplayerHub({
                         }`}
                       >
                         <td className="py-3 pr-3 font-mono-tabular font-bold text-amber-400">#{idx + 1}</td>
-                        <td className="py-3 pr-3 font-semibold text-white">{row.username}</td>
+                        <td className="py-3 pr-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <AvatarPortrait avatarId={row.avatarId} size={28} rounded="lg" showFrame />
+                            <span className="font-semibold text-white truncate">{row.username}</span>
+                          </div>
+                        </td>
                         <td className="py-3 pr-3 text-slate-300">{row.rankTitle}</td>
                         <td className="py-3 pr-3 text-right font-mono-tabular text-slate-200">
                           {row.wins} / {row.losses}

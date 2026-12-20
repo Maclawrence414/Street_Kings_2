@@ -16,14 +16,19 @@ import {
   SHOE_OPTIONS,
   SKIN_TONES,
 } from '../data/characters';
-import { DriverBuild, DriverCustomization, DriverPerks, DriverRarity, PlayerSaveData } from '../types/game';
+import { DriverBuild, DriverCustomization, DriverPerks, DriverRarity, MultiplayerStats, PlayerSaveData } from '../types/game';
+import { AvatarSelector } from './AvatarSelector';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
 interface CharacterViewProps {
   save: PlayerSaveData;
+  mpStats?: MultiplayerStats | null;
+  achievements?: string[];
+  initialSection?: 'driver' | 'avatars';
   onSelectDriver: (driverId: string) => void;
   onUnlockDriver: (driver: DriverBuild) => void;
   onUpdateCustomization: (next: DriverCustomization) => void;
+  onSelectAvatar: (avatarId: string) => void;
 }
 
 type CustomTab = 'builds' | 'outfit' | 'shoes' | 'hair' | 'accessories';
@@ -55,10 +60,15 @@ function rarityTextColor(rarity: DriverRarity): string {
 
 export function CharacterView({
   save,
+  mpStats,
+  achievements = [],
+  initialSection = 'driver',
   onSelectDriver,
   onUnlockDriver,
   onUpdateCustomization,
+  onSelectAvatar,
 }: CharacterViewProps) {
+  const [section, setSection] = useState<'driver' | 'avatars'>(initialSection);
   const [tab, setTab] = useState<CustomTab>('builds');
   const [inspectedId, setInspectedId] = useState<string>(save.activeDriverId);
   const [targetYaw, setTargetYaw] = useState<number | null>(0.18);
@@ -77,20 +87,62 @@ export function CharacterView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-3xl font-extrabold text-white tracking-wide">Driver Atelier & Builds</h1>
+          <h1 className="font-display text-3xl font-extrabold text-white tracking-wide">
+            {section === 'avatars' ? 'Racer Avatar Vault' : 'Driver Atelier & Builds'}
+          </h1>
           <p className="text-xs text-slate-300">
-            Customize your racer from head to toe · Compare distinct driver builds, physiques & racing perks
+            {section === 'avatars'
+              ? 'Choose from 108 unique racing portraits across 7 tiers — unlock Rare, Elite & Legendary frames'
+              : 'Customize your racer from head to toe · Compare distinct driver builds, physiques & racing perks'}
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-2 text-xs text-emerald-300 bg-[#0F131C]/80 border border-emerald-500/25 px-3.5 py-2 rounded-lg">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>
-            Equipped Build: <strong className="text-white">{equippedBuild.name}</strong> ({equippedBuild.title})
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-1 rounded-xl bg-[#0B0D11] border border-white/12">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick(650);
+                setSection('driver');
+              }}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                section === 'driver' ? 'bg-amber-500 text-black' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Full-Body Driver
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick(680);
+                setSection('avatars');
+              }}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                section === 'avatars' ? 'bg-amber-500 text-black' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Avatars (108)
+            </button>
+          </div>
+          {section === 'driver' && (
+            <div className="inline-flex items-center gap-2 text-xs text-emerald-300 bg-[#0F131C]/80 border border-emerald-500/25 px-3.5 py-2 rounded-lg whitespace-nowrap">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>
+                <strong className="text-white">{equippedBuild.name}</strong>
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
+      {section === 'avatars' ? (
+        <AvatarSelector
+          save={save}
+          mpStats={mpStats}
+          achievements={achievements}
+          onSelectAvatar={onSelectAvatar}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 5 Cols: Full-Body Animated Stage */}
         <div className="lg:col-span-5 space-y-4">
@@ -676,6 +728,7 @@ export function CharacterView({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

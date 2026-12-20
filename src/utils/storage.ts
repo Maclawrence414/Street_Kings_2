@@ -1,3 +1,4 @@
+import { DEFAULT_AVATAR_ID } from '../data/avatars';
 import { CARS, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars';
 import { createDefaultDriverCustomization, DRIVER_BUILDS } from '../data/characters';
 import { GameSettings, PlayerSaveData } from '../types/game';
@@ -8,7 +9,11 @@ const LEGACY_KEYS = ['street_king_2_save_v1', 'street_kings_save_v1'];
 export const DEFAULT_SETTINGS: GameSettings = {
   masterVolume: 0.7,
   sfxVolume: 0.8,
-  musicVolume: 0.45,
+  musicVolume: 0.55,
+  musicEnabled: true,
+  musicCategory: 'all',
+  musicShuffle: false,
+  musicRepeat: 'all',
   touchControls: 'auto',
   particleQuality: 'high',
   showSpeedLines: true,
@@ -24,6 +29,7 @@ export function createInitialSaveData(): PlayerSaveData {
     reputation: 0,
     xp: 0,
     level: 1,
+    avatarId: DEFAULT_AVATAR_ID,
     activeCarId: starterCar.id,
     ownedCars: {
       [starterCar.id]: {
@@ -68,6 +74,7 @@ export function loadSaveData(): PlayerSaveData {
     return {
       ...initial,
       ...parsed,
+      avatarId: typeof parsed.avatarId === 'string' && parsed.avatarId.trim() ? parsed.avatarId : DEFAULT_AVATAR_ID,
       ownedCars: {
         ...initial.ownedCars,
         ...(parsed.ownedCars || {}),

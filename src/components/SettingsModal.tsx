@@ -1,7 +1,8 @@
 import { X } from 'lucide-react';
 import { useState } from 'react';
+import { musicPlayer } from '../audio/musicPlayer';
 import { soundEngine } from '../audio/soundEngine';
-import { GameSettings } from '../types/game';
+import { GameSettings, MusicCategory, MusicRepeatMode } from '../types/game';
 
 interface SettingsModalProps {
   settings: GameSettings;
@@ -16,12 +17,13 @@ export function SettingsModal({ settings, onUpdateSettings, onResetSave, onClose
   const update = (patch: Partial<GameSettings>) => {
     const next = { ...settings, ...patch };
     soundEngine.setVolumes(next.masterVolume, next.sfxVolume, next.musicVolume);
+    musicPlayer.syncFromSettings(next);
     onUpdateSettings(next);
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0B0D11]/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#131720] border border-white/10 rounded-xl p-6 space-y-5">
+    <div className="fixed inset-0 z-50 bg-[#0B0D11]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-md bg-[#131720] border border-white/10 rounded-xl p-6 space-y-5 my-auto">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-2xl font-bold text-white">Game Settings</h2>
           <button
@@ -37,13 +39,13 @@ export function SettingsModal({ settings, onUpdateSettings, onResetSave, onClose
           </button>
         </div>
 
-        {/* Audio Sliders */}
+        {/* Audio Volume Sliders */}
         <div className="space-y-3">
           {(
             [
               ['Master Volume', 'masterVolume'],
-              ['Engine & SFX Volume', 'sfxVolume'],
-              ['Race Music Volume', 'musicVolume'],
+              ['Sound Effects Volume', 'sfxVolume'],
+              ['Music Volume', 'musicVolume'],
             ] as const
           ).map(([label, key]) => (
             <div key={key} className="space-y-1">
@@ -62,6 +64,99 @@ export function SettingsModal({ settings, onUpdateSettings, onResetSave, onClose
               />
             </div>
           ))}
+        </div>
+
+        {/* Soundtrack & Music Preferences */}
+        <div className="space-y-3 pt-2 border-t border-white/10 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-300">Background Music</span>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                update({ musicEnabled: !settings.musicEnabled });
+              }}
+              className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+                settings.musicEnabled ? 'bg-amber-500 text-black' : 'bg-[#0E1118] text-slate-400 border border-white/10'
+              }`}
+            >
+              {settings.musicEnabled ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div>
+            <div className="text-slate-300 mb-1.5">Preferred Music Category</div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ['all', 'All (Pop & Rock)'],
+                  ['pop', 'Pop'],
+                  ['rock', 'Rock'],
+                ] as [MusicCategory, string][]
+              ).map(([cat, label]) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    update({ musicCategory: cat });
+                  }}
+                  className={`py-2 px-2 rounded-md font-semibold border cursor-pointer whitespace-nowrap ${
+                    settings.musicCategory === cat
+                      ? 'bg-amber-500 text-black border-amber-500'
+                      : 'bg-[#0E1118] text-slate-300 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="text-slate-300">Random Track Selection (Shuffle)</span>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                update({ musicShuffle: !settings.musicShuffle });
+              }}
+              className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+                settings.musicShuffle ? 'bg-amber-500 text-black' : 'bg-[#0E1118] text-slate-400 border border-white/10'
+              }`}
+            >
+              {settings.musicShuffle ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div>
+            <div className="text-slate-300 mb-1.5">Track Repeat</div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ['all', 'Loop All'],
+                  ['one', 'Repeat Track'],
+                  ['off', 'Off'],
+                ] as [MusicRepeatMode, string][]
+              ).map(([rep, label]) => (
+                <button
+                  key={rep}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    update({ musicRepeat: rep });
+                  }}
+                  className={`py-2 rounded-md font-semibold border cursor-pointer whitespace-nowrap ${
+                    settings.musicRepeat === rep
+                      ? 'bg-amber-500 text-black border-amber-500'
+                      : 'bg-[#0E1118] text-slate-300 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {/* Touch Controls & Visuals */}

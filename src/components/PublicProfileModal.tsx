@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import { CARS, createDefaultCustomization } from '../data/cars';
 import { createDefaultDriverCustomization, DRIVER_BUILDS } from '../data/characters';
 import { PublicProfileData } from '../types/game';
+import { AvatarPortrait } from './AvatarPortrait';
 import { CarPreviewCanvas } from './CarPreviewCanvas';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
@@ -46,18 +47,7 @@ export function PublicProfileModal({
       <div className="w-full max-w-2xl bg-[#121620] border border-white/12 rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.8)] overflow-hidden my-auto">
         <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">
-            {profile.avatarUrl ? (
-              <img
-                src={profile.avatarUrl}
-                alt={profile.username}
-                referrerPolicy="no-referrer"
-                className="w-10 h-10 rounded-full object-cover border border-amber-500/50"
-              />
-            ) : (
-              <div className="w-10 h-10 rounded-full bg-amber-500/20 border border-amber-500/40 flex items-center justify-center font-display font-bold text-amber-400">
-                {profile.username.slice(0, 2).toUpperCase()}
-              </div>
-            )}
+            <AvatarPortrait avatarId={profile.avatarId} size={46} rounded="xl" showFrame />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="font-display text-2xl font-extrabold text-white truncate">{profile.username}</h2>

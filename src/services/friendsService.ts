@@ -44,7 +44,9 @@ export async function sendFriendRequest(
   requesterId: string,
   requesterName: string,
   recipientId: string,
-  recipientName: string
+  recipientName: string,
+  requesterAvatarId?: string,
+  recipientAvatarId?: string
 ): Promise<void> {
   if (!requesterId || !recipientId || requesterId === recipientId) {
     throw new Error('Cannot send a friend request to yourself.');
@@ -59,7 +61,7 @@ export async function sendFriendRequest(
 
   const userIds = [requesterId, recipientId].sort();
   try {
-    await setDoc(ref, {
+    const payload: Record<string, unknown> = {
       id: friendshipId,
       userIds,
       requesterId,
@@ -69,7 +71,10 @@ export async function sendFriendRequest(
       status: 'pending',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (requesterAvatarId) payload.requesterAvatarId = requesterAvatarId.slice(0, 64);
+    if (recipientAvatarId) payload.recipientAvatarId = recipientAvatarId.slice(0, 64);
+    await setDoc(ref, payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `friendships/${friendshipId}`);
   }

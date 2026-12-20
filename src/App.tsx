@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { musicPlayer } from './audio/musicPlayer';
 import { soundEngine } from './audio/soundEngine';
 import { AuthModal } from './components/AuthModal';
 import { CharacterView } from './components/CharacterView';
@@ -6,6 +7,7 @@ import { DealershipView } from './components/DealershipView';
 import { GarageView } from './components/GarageView';
 import { HubLayout, HubTab } from './components/HubLayout';
 import { MultiplayerHub } from './components/MultiplayerHub';
+import { NicknameModal } from './components/NicknameModal';
 import { PlayHub } from './components/PlayHub';
 import { RaceView } from './components/RaceView';
 import { RivalsCareerView } from './components/RivalsCareerView';
@@ -19,6 +21,7 @@ import {
   CloudUserRecord,
   recordVerifiedMultiplayerResult,
   setOnlineStatus,
+  syncAvatarToLeaderboard,
   syncSaveToCloud,
 } from './services/firebaseProfileService';
 import { multiplayerClient } from './services/multiplayerClient';
@@ -28,6 +31,7 @@ import {
   CarUpgrades,
   DriverBuild,
   DriverCustomization,
+  GameAudioSection,
   GameSettings,
   MultiplayerRoomState,
   PlayerSaveData,
@@ -37,6 +41,20 @@ import {
 } from './types/game';
 import { loadSaveData, persistSaveData, resetSaveData, xpForNextLevel } from './utils/storage';
 
+function mapHubTabToAudioSection(tab: HubTab): GameAudioSection {
+  switch (tab) {
+    case 'dealership':
+    case 'driver':
+      return 'showroom';
+    case 'garage':
+      return 'garage';
+    case 'rivals':
+      return 'career';
+    default:
+      return 'hub';
+  }
+}
+
 export default function App() {
   const { user, authReady, getIdToken } = useAuth();
   const [save, setSave] = useState<PlayerSaveData>(() => loadSaveData());
@@ -44,6 +62,8 @@ export default function App() {
   const [activeRace, setActiveRace] = useState<RaceConfig | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
+  const [driverSection, setDriverSection] = useState<'driver' | 'avatars'>('driver');
   const [splashOpen, setSplashOpen] = useState(true);
   const [splashProgress, setSplashProgress] = useState(25);
 
@@ -67,9 +87,20 @@ export default function App() {
   }, [splashOpen]);
 
   useEffect(() => {
+    musicPlayer.bootstrap(save.settings, 'hub');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     persistSaveData(save);
     soundEngine.setVolumes(save.settings.masterVolume, save.settings.sfxVolume, save.settings.musicVolume);
+    musicPlayer.syncFromSettings(save.settings);
   }, [save]);
+
+  useEffect(() => {
+    if (activeRace) return;
+    musicPlayer.setSection(mapHubTabToAudioSection(activeTab));
+  }, [activeTab, activeRace]);
 
   // Bootstrap Cloud Firestore Profile + WebSocket Connection on Sign-In
   useEffect(() => {
@@ -299,6 +330,36 @@ export default function App() {
     }));
   };
 
+  const handleSelectAvatar = (avatarId: string) => {
+    setSave((prev) => ({
+      ...prev,
+      avatarId,
+    }));
+    setCloudRecord((prev) => (prev ? { ...prev, avatarId } : prev));
+    if (user) {
+      void syncAvatarToLeaderboard(user.uid, avatarId);
+    }
+  };
+
+  const handleNicknameUpdated = (nextNickname: string, lastChangedAtMs: number) => {
+    setSave((prev) => ({
+      ...prev,
+      nickname: nextNickname,
+      lastNicknameChangeAt: lastChangedAtMs,
+    }));
+    setCloudRecord((prev) =>
+      prev
+        ? {
+            ...prev,
+            username: nextNickname,
+            usernameLower: nextNickname.toLowerCase(),
+            lastNicknameChangeAt: lastChangedAtMs,
+            needsNicknameSetup: false,
+          }
+        : prev
+    );
+  };
+
   const handleCompleteRace = (config: RaceConfig, rawResult: RaceResult): RaceResult => {
     // Handle server-verified Multiplayer completion cleanly
     if (config.multiplayer && rawResult.multiplayerSummary && user && cloudRecord) {
@@ -445,6 +506,7 @@ export default function App() {
       <RaceView
         config={activeRace}
         save={save}
+        onUpdateSettings={handleUpdateSettings}
         onCompleteRace={handleCompleteRace}
         onNextChampionshipRound={(nextCfg) => setActiveRace(nextCfg)}
         onReturnToLobby={() => {
@@ -491,6 +553,9 @@ export default function App() {
             type="button"
             onClick={() => {
               soundEngine.playUiClick(740);
+              if (save.settings.musicEnabled) {
+                musicPlayer.play();
+              }
               setSplashOpen(false);
             }}
             className="px-7 py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer shadow-[0_0_28px_rgba(245,158,11,0.38)]"
@@ -506,9 +571,15 @@ export default function App() {
     <>
       <HubLayout
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          if (tab === 'multiplayer' && user && cloudRecord?.needsNicknameSetup) {
+            setNicknameModalOpen(true);
+          }
+        }}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
+        onUpdateSettings={handleUpdateSettings}
         onlineUsername={cloudRecord?.username || (user ? user.displayName || 'Online' : null)}
         onlineCount={onlineCount}
         pendingInviteCount={invites.length}
@@ -550,16 +621,34 @@ export default function App() {
         )}
         {activeTab === 'driver' && (
           <CharacterView
+            key={driverSection}
             save={save}
+            mpStats={cloudRecord?.multiplayerStats}
+            achievements={cloudRecord?.achievements}
+            initialSection={driverSection}
             onSelectDriver={handleSelectDriver}
             onUnlockDriver={handleUnlockDriver}
             onUpdateCustomization={handleUpdateDriverCustomization}
+            onSelectAvatar={handleSelectAvatar}
           />
         )}
         {activeTab === 'rivals' && (
           <RivalsCareerView save={save} onStartRace={handleStartRace} />
         )}
-        {activeTab === 'stats' && <StatsView save={save} />}
+        {activeTab === 'stats' && (
+          <StatsView
+            save={save}
+            nickname={cloudRecord?.username || save.nickname}
+            lastNicknameChangeAt={cloudRecord?.lastNicknameChangeAt ?? save.lastNicknameChangeAt}
+            mpStats={cloudRecord?.multiplayerStats}
+            achievements={cloudRecord?.achievements}
+            onEditNickname={() => setNicknameModalOpen(true)}
+            onChooseAvatar={() => {
+              setDriverSection('avatars');
+              setActiveTab('driver');
+            }}
+          />
+        )}
       </HubLayout>
 
       {settingsOpen && (
@@ -577,6 +666,17 @@ export default function App() {
             preferredUsernameRef.current = uname;
           }}
           onClose={() => setAuthModalOpen(false)}
+        />
+      )}
+
+      {nicknameModalOpen && (
+        <NicknameModal
+          currentNickname={cloudRecord?.username || save.nickname || ''}
+          lastNicknameChangeAt={cloudRecord?.lastNicknameChangeAt ?? save.lastNicknameChangeAt}
+          uid={user?.uid}
+          isInitialSetup={Boolean(user && cloudRecord?.needsNicknameSetup)}
+          onSuccess={handleNicknameUpdated}
+          onClose={() => setNicknameModalOpen(false)}
         />
       )}
     </>

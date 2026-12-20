@@ -7,6 +7,8 @@ import {
   firebasePublicInfo,
   runFirebaseAuthDiagnostic,
 } from '../firebase';
+import { checkNicknameAvailability } from '../services/firebaseProfileService';
+import { validateNickname } from '../utils/nickname';
 
 interface AuthModalProps {
   onClose: () => void;
@@ -81,23 +83,34 @@ export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
     clearAuthError();
 
     if (mode === 'register') {
-      const cleanUser = username.replace(/[^a-zA-Z0-9_\- ]/g, '').trim();
-      if (cleanUser.length < 3 || cleanUser.length > 24) {
-        setLocalError('Username must be 3–24 letters, numbers, spaces, hyphens, or underscores.');
+      const check = validateNickname(username);
+      if (!check.valid) {
+        setLocalError(check.error || 'Invalid racing nickname.');
         return;
       }
+      setBusy(true);
+      try {
+        const avail = await checkNicknameAvailability(check.normalized);
+        if (!avail.available) {
+          setLocalError(avail.error || 'That racing nickname is already taken.');
+          setBusy(false);
+          return;
+        }
+        await registerWithEmail(check.normalized, email, password);
+        onAuthenticated?.(check.normalized);
+        onClose();
+      } catch (err) {
+        setLocalError(err instanceof Error ? err.message : 'Authentication failed.');
+      } finally {
+        setBusy(false);
+      }
+      return;
     }
 
     setBusy(true);
     try {
-      if (mode === 'login') {
-        await loginWithEmail(email, password);
-        onAuthenticated?.();
-      } else {
-        const cleanUser = username.replace(/[^a-zA-Z0-9_\- ]/g, '').trim();
-        await registerWithEmail(cleanUser, email, password);
-        onAuthenticated?.(cleanUser);
-      }
+      await loginWithEmail(email, password);
+      onAuthenticated?.();
       onClose();
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -150,7 +163,7 @@ export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
           <form onSubmit={handleSubmit} className="space-y-3.5">
             {mode === 'register' && (
               <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-300">Racer Username</span>
+                <span className="text-xs font-medium text-slate-300">Public Racing Nickname</span>
                 <div className="relative">
                   <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -164,6 +177,9 @@ export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
                     className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-[#0B0D11] border border-white/12 text-sm text-white focus:outline-none focus:border-amber-500"
                   />
                 </div>
+                <span className="block text-[10px] text-slate-400">
+                  Unique name visible to racers. Your email stays private.
+                </span>
               </label>
             )}
 

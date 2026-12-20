@@ -7,11 +7,13 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { DEFAULT_AVATAR_ID } from '../data/avatars';
 import { CARS, createDefaultCustomization } from '../data/cars';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
@@ -21,13 +23,22 @@ import {
   PlayerSaveData,
   PublicProfileData,
 } from '../types/game';
+import {
+  formatCooldownRemaining,
+  getNicknameCooldownRemainingMs,
+  nicknameToReservationId,
+  validateNickname,
+} from '../utils/nickname';
 import { createInitialSaveData, xpForNextLevel } from '../utils/storage';
 
 export interface CloudUserRecord {
   uid: string;
   username: string;
   usernameLower: string;
+  avatarId: string;
   email?: string;
+  lastNicknameChangeAt?: number;
+  needsNicknameSetup?: boolean;
   achievements: string[];
   multiplayerStats: MultiplayerStats;
   saveData: PlayerSaveData;
@@ -56,6 +67,13 @@ export function sanitizeFirestoreUsername(raw: string | null | undefined, fallba
   return `Racer_${suffix}`.slice(0, 24);
 }
 
+export function sanitizeAvatarId(raw: unknown): string {
+  if (typeof raw === 'string' && /^[a-zA-Z0-9_\-]+$/.test(raw) && raw.length <= 64) {
+    return raw;
+  }
+  return DEFAULT_AVATAR_ID;
+}
+
 export function getPeriodKey(period: LeaderboardPeriod, now = new Date()): string {
   const year = now.getUTCFullYear();
   const month = String(now.getUTCMonth() + 1).padStart(2, '0');
@@ -68,6 +86,166 @@ export function getPeriodKey(period: LeaderboardPeriod, now = new Date()): strin
     return `${year}-W${String(week).padStart(2, '0')}`;
   }
   return 'all_time';
+}
+
+export async function checkNicknameAvailability(
+  rawNickname: string,
+  currentUid?: string
+): Promise<{ available: boolean; error?: string; normalized: string; reservationId: string }> {
+  const check = validateNickname(rawNickname);
+  const reservationId = nicknameToReservationId(check.normalized);
+  if (!check.valid) {
+    return { available: false, error: check.error, normalized: check.normalized, reservationId };
+  }
+  if (!reservationId || !/^[a-zA-Z0-9_\-]+$/.test(reservationId)) {
+    return {
+      available: false,
+      error: 'Nickname contains unsupported characters.',
+      normalized: check.normalized,
+      reservationId,
+    };
+  }
+  if (!currentUid) {
+    return { available: true, normalized: check.normalized, reservationId };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'nicknames', reservationId));
+    if (!snap.exists()) {
+      return { available: true, normalized: check.normalized, reservationId };
+    }
+    const data = snap.data();
+    if (data?.uid === currentUid) {
+      return { available: true, normalized: check.normalized, reservationId };
+    }
+    return {
+      available: false,
+      error: 'That racing nickname is already taken.',
+      normalized: check.normalized,
+      reservationId,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to check nickname right now.';
+    return { available: false, error: message, normalized: check.normalized, reservationId };
+  }
+}
+
+export async function claimOrChangeNickname(params: {
+  uid: string;
+  newNickname: string;
+  currentNickname?: string;
+  isInitialSetup?: boolean;
+}): Promise<{ nickname: string; nicknameLower: string; lastNicknameChangeAt: number }> {
+  const { uid, newNickname, currentNickname, isInitialSetup = false } = params;
+  const check = validateNickname(newNickname);
+  if (!check.valid) {
+    throw new Error(check.error || 'Invalid nickname.');
+  }
+
+  const nextName = check.normalized;
+  const nextLower = nextName.toLowerCase();
+  const nextResId = nicknameToReservationId(nextName);
+  const oldResId = currentNickname ? nicknameToReservationId(currentNickname) : null;
+  const nowMs = Date.now();
+
+  const userRef = doc(db, 'users', uid);
+  const publicRef = doc(db, 'publicProfiles', uid);
+  const nextNickRef = doc(db, 'nicknames', nextResId);
+  const oldNickRef = oldResId && oldResId !== nextResId ? doc(db, 'nicknames', oldResId) : null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) {
+        throw new Error('Driver profile not found. Please sign in again.');
+      }
+      const userData = userSnap.data();
+
+      // Enforce cooldown if this is a subsequent nickname change
+      if (!isInitialSetup) {
+        const prevChangedAt =
+          typeof userData.lastNicknameChangeAt === 'number' ? userData.lastNicknameChangeAt : null;
+        const remaining = getNicknameCooldownRemainingMs(prevChangedAt);
+        if (remaining > 0 && userData.usernameLower !== nextLower) {
+          throw new Error(`Nickname change available in ${formatCooldownRemaining(remaining)}.`);
+        }
+      }
+
+      const nextNickSnap = await tx.get(nextNickRef);
+      if (nextNickSnap.exists() && nextNickSnap.data()?.uid !== uid) {
+        throw new Error('That racing nickname is already taken.');
+      }
+
+      let canDeleteOld = false;
+      if (oldNickRef) {
+        const oldNickSnap = await tx.get(oldNickRef);
+        canDeleteOld = oldNickSnap.exists() && oldNickSnap.data()?.uid === uid;
+      }
+
+      if (!nextNickSnap.exists()) {
+        tx.set(nextNickRef, {
+          uid,
+          nickname: nextName,
+          nicknameLower: nextLower,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(nextNickRef, {
+          nickname: nextName,
+          nicknameLower: nextLower,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (oldNickRef && canDeleteOld) {
+        tx.delete(oldNickRef);
+      }
+
+      tx.update(userRef, {
+        username: nextName,
+        usernameLower: nextLower,
+        nicknameClaimed: true,
+        lastNicknameChangeAt: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+
+      const pubSnap = await tx.get(publicRef);
+      if (pubSnap.exists()) {
+        tx.update(publicRef, {
+          username: nextName,
+          usernameLower: nextLower,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('already taken') || err.message.includes('available in') || err.message.includes('not found'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `nicknames/${nextResId}`);
+  }
+
+  // Best-effort sync to current leaderboard period docs so rankings show new nickname immediately
+  const periods: LeaderboardPeriod[] = ['daily', 'weekly', 'all_time'];
+  await Promise.all(
+    periods.map(async (period) => {
+      const entryId = `${period}_${getPeriodKey(period)}_${uid}`;
+      try {
+        const ref = doc(db, 'leaderboardEntries', entryId);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          await updateDoc(ref, {
+            username: nextName,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal if user hasn't raced in this period yet
+      }
+    })
+  );
+
+  return { nickname: nextName, nicknameLower: nextLower, lastNicknameChangeAt: nowMs };
 }
 
 function mergeSaves(localSave: PlayerSaveData, cloudDoc: Record<string, unknown>): PlayerSaveData {
@@ -117,11 +295,22 @@ function mergeSaves(localSave: PlayerSaveData, cloudDoc: Record<string, unknown>
     ])
   );
 
+  const resolvedAvatarId =
+    typeof cloudDoc.avatarId === 'string' && cloudDoc.avatarId.trim()
+      ? sanitizeAvatarId(cloudDoc.avatarId)
+      : sanitizeAvatarId(localSave.avatarId);
+
   return {
     cash: preferCloud ? cloudCash : Math.max(cloudCash, localSave.cash),
     reputation: preferCloud ? cloudRep : Math.max(cloudRep, localSave.reputation),
     xp: typeof cloudDoc.xp === 'number' && preferCloud ? cloudDoc.xp : localSave.xp,
     level: typeof cloudDoc.level === 'number' ? Math.max(cloudDoc.level, localSave.level) : localSave.level,
+    avatarId: resolvedAvatarId,
+    nickname: typeof cloudDoc.username === 'string' ? cloudDoc.username : localSave.nickname,
+    lastNicknameChangeAt:
+      typeof cloudDoc.lastNicknameChangeAt === 'number'
+        ? cloudDoc.lastNicknameChangeAt
+        : localSave.lastNicknameChangeAt,
     activeCarId:
       preferCloud && typeof cloudDoc.activeCarId === 'string' && mergedOwned[cloudDoc.activeCarId]
         ? cloudDoc.activeCarId
@@ -181,24 +370,34 @@ export async function bootstrapCloudUserAccount(
     preferredUsername ||
       (existingUserData?.username as string | undefined) ||
       user.displayName ||
-      user.email?.split('@')[0],
+      `Racer_${user.uid.slice(0, 6)}`,
     user.uid
   );
 
   let mergedSave: PlayerSaveData;
   let mpStats: MultiplayerStats = { ...DEFAULT_MULTIPLAYER_STATS };
   let achievements: string[] = [];
+  let needsNicknameSetup = false;
+  let lastNicknameChangeAt: number | undefined;
 
   if (!existingUserData) {
-    mergedSave = localSave;
+    mergedSave = {
+      ...localSave,
+      avatarId: sanitizeAvatarId(localSave.avatarId),
+      nickname: chosenName,
+    };
     const activeCar = CARS.find((c) => c.id === mergedSave.activeCarId) || CARS[0];
     const carCustom = mergedSave.ownedCars[activeCar.id]?.customization || createDefaultCustomization(activeCar);
+    const hasCustomFromRegister = Boolean(preferredUsername && validateNickname(preferredUsername).valid);
+    needsNicknameSetup = !hasCustomFromRegister;
 
     try {
       await setDoc(userRef, {
         uid: user.uid,
         username: chosenName,
         usernameLower: chosenName.toLowerCase(),
+        avatarId: mergedSave.avatarId,
+        nicknameClaimed: hasCustomFromRegister,
         ...(user.email ? { email: user.email } : {}),
         cash: Math.round(mergedSave.cash),
         reputation: Math.round(mergedSave.reputation),
@@ -226,12 +425,29 @@ export async function bootstrapCloudUserAccount(
       handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
     }
 
+    // Reserve nickname cleanly if registered with a valid custom name
+    if (hasCustomFromRegister) {
+      const resId = nicknameToReservationId(chosenName);
+      try {
+        await setDoc(doc(db, 'nicknames', resId), {
+          uid: user.uid,
+          nickname: chosenName,
+          nicknameLower: chosenName.toLowerCase(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        needsNicknameSetup = true;
+      }
+    }
+
     try {
       await setDoc(publicRef, {
         uid: user.uid,
         isPublic: true,
         username: chosenName,
         usernameLower: chosenName.toLowerCase(),
+        avatarId: mergedSave.avatarId,
         ...(user.photoURL ? { avatarUrl: user.photoURL.slice(0, 300) } : {}),
         activeCarId: activeCar.id,
         activeCarName: `${activeCar.brand} ${activeCar.name}`,
@@ -257,13 +473,19 @@ export async function bootstrapCloudUserAccount(
     }
   } else {
     mergedSave = mergeSaves(localSave, existingUserData);
+    mergedSave.avatarId = sanitizeAvatarId(mergedSave.avatarId);
+    mergedSave.nickname = chosenName;
     mpStats = {
       ...DEFAULT_MULTIPLAYER_STATS,
       ...((existingUserData.multiplayerStats as Partial<MultiplayerStats>) || {}),
     };
     achievements = Array.isArray(existingUserData.achievements) ? (existingUserData.achievements as string[]) : [];
+    lastNicknameChangeAt =
+      typeof existingUserData.lastNicknameChangeAt === 'number'
+        ? existingUserData.lastNicknameChangeAt
+        : undefined;
+    needsNicknameSetup = existingUserData.nicknameClaimed === false;
 
-    // Ensure public profile exists and is online
     const activeCar = CARS.find((c) => c.id === mergedSave.activeCarId) || CARS[0];
     const carCustom = mergedSave.ownedCars[activeCar.id]?.customization || createDefaultCustomization(activeCar);
     try {
@@ -274,6 +496,7 @@ export async function bootstrapCloudUserAccount(
           isPublic: true,
           username: chosenName,
           usernameLower: chosenName.toLowerCase(),
+          avatarId: mergedSave.avatarId,
           ...(user.photoURL ? { avatarUrl: user.photoURL.slice(0, 300) } : {}),
           activeCarId: activeCar.id,
           activeCarName: `${activeCar.brand} ${activeCar.name}`,
@@ -296,11 +519,13 @@ export async function bootstrapCloudUserAccount(
         });
       } else {
         await updateDoc(publicRef, {
+          avatarId: mergedSave.avatarId,
           activeCarId: activeCar.id,
           activeCarName: `${activeCar.brand} ${activeCar.name}`,
           carCustom,
           activeDriverId: mergedSave.activeDriverId,
           driverCustomization: mergedSave.driverCustomization,
+          favoriteVehicle: `${activeCar.brand} ${activeCar.name}`,
           level: Math.max(1, mergedSave.level),
           reputation: Math.round(mergedSave.reputation),
           isOnline: true,
@@ -316,7 +541,10 @@ export async function bootstrapCloudUserAccount(
     uid: user.uid,
     username: chosenName,
     usernameLower: chosenName.toLowerCase(),
+    avatarId: sanitizeAvatarId(mergedSave.avatarId),
     email: user.email || undefined,
+    lastNicknameChangeAt,
+    needsNicknameSetup,
     achievements,
     multiplayerStats: mpStats,
     saveData: mergedSave,
@@ -332,6 +560,7 @@ export async function syncSaveToCloud(
   avatarUrl?: string
 ): Promise<void> {
   const cleanName = sanitizeFirestoreUsername(username, uid);
+  const avatarId = sanitizeAvatarId(saveData.avatarId);
   const activeCar = CARS.find((c) => c.id === saveData.activeCarId) || CARS[0];
   const carCustom = saveData.ownedCars[activeCar.id]?.customization || createDefaultCustomization(activeCar);
 
@@ -339,6 +568,7 @@ export async function syncSaveToCloud(
     await updateDoc(doc(db, 'users', uid), {
       username: cleanName,
       usernameLower: cleanName.toLowerCase(),
+      avatarId,
       cash: Math.max(0, Math.round(saveData.cash)),
       reputation: Math.max(0, Math.round(saveData.reputation)),
       xp: Math.max(0, Math.round(saveData.xp)),
@@ -368,6 +598,7 @@ export async function syncSaveToCloud(
     await updateDoc(doc(db, 'publicProfiles', uid), {
       username: cleanName,
       usernameLower: cleanName.toLowerCase(),
+      avatarId,
       ...(avatarUrl ? { avatarUrl: avatarUrl.slice(0, 300) } : {}),
       activeCarId: activeCar.id,
       activeCarName: `${activeCar.brand} ${activeCar.name}`,
@@ -389,6 +620,28 @@ export async function syncSaveToCloud(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `publicProfiles/${uid}`);
   }
+}
+
+export async function syncAvatarToLeaderboard(uid: string, avatarId: string): Promise<void> {
+  const cleanAvatarId = sanitizeAvatarId(avatarId);
+  const periods: LeaderboardPeriod[] = ['daily', 'weekly', 'all_time'];
+  await Promise.all(
+    periods.map(async (period) => {
+      const entryId = `${period}_${getPeriodKey(period)}_${uid}`;
+      try {
+        const ref = doc(db, 'leaderboardEntries', entryId);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          await updateDoc(ref, {
+            avatarId: cleanAvatarId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal if user hasn't raced in this period yet
+      }
+    })
+  );
 }
 
 export async function setOnlineStatus(uid: string, isOnline: boolean, currentRoomId = ''): Promise<void> {
@@ -505,14 +758,13 @@ export async function recordVerifiedMultiplayerResult(
     currentStreak: nextStreak,
   };
 
-  // Sync private + public profile + leaderboard entries
   await syncSaveToCloud(uid, username, nextSave, nextMpStats, nextAchievements, avatarUrl);
 
-  // Record leaderboard entries for daily, weekly, and all_time
   const winRate =
     nextMpStats.racesPlayed > 0
       ? Math.round((nextMpStats.wins / nextMpStats.racesPlayed) * 100)
       : 0;
+  const avatarId = sanitizeAvatarId(nextSave.avatarId);
 
   const periods: LeaderboardPeriod[] = ['daily', 'weekly', 'all_time'];
   for (const period of periods) {
@@ -523,6 +775,7 @@ export async function recordVerifiedMultiplayerResult(
       const existing = await getDoc(ref);
       const baseData = {
         username: sanitizeFirestoreUsername(username, uid),
+        avatarId,
         ...(avatarUrl ? { avatarUrl: avatarUrl.slice(0, 300) } : {}),
         activeCarId: nextSave.activeCarId,
         rankTitle: nextMpStats.rankTitle,
@@ -551,7 +804,6 @@ export async function recordVerifiedMultiplayerResult(
     }
   }
 
-  // Persist immutable race history document (ignore if already written by another finisher)
   try {
     const historyRef = doc(db, 'raceHistory', summary.raceId);
     const histSnap = await getDoc(historyRef);

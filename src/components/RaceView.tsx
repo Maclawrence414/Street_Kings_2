@@ -1,16 +1,20 @@
 import { ArrowUp, CircleStop, Flame, Pause, Play, RotateCcw, Swords, Trophy, Wind } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { musicPlayer } from '../audio/musicPlayer';
 import { soundEngine } from '../audio/soundEngine';
 import { CARS, createDefaultCustomization } from '../data/cars';
 import { ENVIRONMENTS } from '../data/environments';
 import { CHAMPIONSHIPS, RIVALS } from '../data/rivals';
 import { HudSnapshot, RaceEngine } from '../engine/raceEngine';
-import { CarCustomization, PlayerSaveData, RaceConfig, RaceResult } from '../types/game';
+import { CarCustomization, GameSettings, PlayerSaveData, RaceConfig, RaceResult } from '../types/game';
+import { AvatarPortrait } from './AvatarPortrait';
 import { CarPreviewCanvas } from './CarPreviewCanvas';
+import { MusicPlayerBar } from './MusicPlayerBar';
 
 interface RaceViewProps {
   config: RaceConfig;
   save: PlayerSaveData;
+  onUpdateSettings: (next: GameSettings) => void;
   onCompleteRace: (config: RaceConfig, result: RaceResult) => RaceResult;
   onNextChampionshipRound: (nextConfig: RaceConfig) => void;
   onExitToHub: () => void;
@@ -28,6 +32,7 @@ function formatTime(sec: number): string {
 export function RaceView({
   config,
   save,
+  onUpdateSettings,
   onCompleteRace,
   onNextChampionshipRound,
   onExitToHub,
@@ -104,6 +109,20 @@ export function RaceView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config, runNonce]);
+
+  useEffect(() => {
+    if (result) {
+      musicPlayer.setSection('victory', true);
+      return;
+    }
+    const raceSection =
+      config.mode === 'rival_battle' || config.rivalId
+        ? 'rival'
+        : config.mode === 'championship'
+          ? 'championship'
+          : 'race';
+    musicPlayer.setSection(raceSection, true);
+  }, [config.mode, config.rivalId, config.environmentId, runNonce, result]);
 
   const togglePause = () => {
     if (result) return;
@@ -636,8 +655,8 @@ export function RaceView({
 
       {/* Pause Overlay */}
       {paused && !rivalIntroOpen && !result && (
-        <div className="absolute inset-0 z-30 bg-[#0B0D11]/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#131720] border border-white/10 rounded-xl p-6 space-y-5">
+        <div className="absolute inset-0 z-30 bg-[#0B0D11]/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-md bg-[#131720] border border-white/10 rounded-xl p-6 space-y-5 my-auto">
             <div>
               <p className="text-xs text-amber-400">
                 STREET KINGS 2 · {env.name}
@@ -652,6 +671,8 @@ export function RaceView({
                 </p>
               )}
             </div>
+
+            <MusicPlayerBar settings={save.settings} onUpdateSettings={onUpdateSettings} variant="compact" />
 
             <div className="space-y-2.5">
               <button
@@ -764,6 +785,7 @@ export function RaceView({
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span className="font-mono-tabular font-bold text-amber-400 w-5">P{entry.position}</span>
+                          <AvatarPortrait avatarId={entry.avatarId} size={24} rounded="lg" showFrame />
                           <span className="font-semibold truncate">{entry.username}</span>
                         </div>
                         <div className="flex items-center gap-3 shrink-0 font-mono-tabular">

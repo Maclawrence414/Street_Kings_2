@@ -53,7 +53,8 @@ service cloud.firestore {
           'xp', 'level', 'activeCarId', 'activeDriverId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'username', 'usernameLower', 'email', 'cash', 'reputation',
+          'uid', 'username', 'usernameLower', 'avatarId', 'nicknameClaimed',
+          'lastNicknameChangeAt', 'email', 'cash', 'reputation',
           'xp', 'level', 'activeCarId', 'activeDriverId', 'ownedCars',
           'unlockedDrivers', 'driverCustomization', 'defeatedRivals',
           'completedCareerEvents', 'wonChampionships', 'bestLapTimes',
@@ -70,6 +71,10 @@ service cloud.firestore {
         && data.usernameLower.size() >= 3
         && data.usernameLower.size() <= 24
         && data.usernameLower.matches('^[a-z0-9_\\- ]+$')
+        && data.username.lower() == data.usernameLower
+        && (!('avatarId' in data) || (isValidId(data.avatarId) && data.avatarId.size() <= 64))
+        && (!('nicknameClaimed' in data) || data.nicknameClaimed is bool)
+        && (!('lastNicknameChangeAt' in data) || (data.lastNicknameChangeAt is number && data.lastNicknameChangeAt >= 0))
         && (!('email' in data) || (data.email is string && data.email.size() <= 160))
         && data.cash is number && data.cash >= 0 && data.cash <= 500000000
         && data.reputation is number && data.reputation >= 0 && data.reputation <= 50000000
@@ -100,7 +105,7 @@ service cloud.firestore {
           'totalRaces', 'championshipsWon', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'isPublic', 'username', 'usernameLower', 'avatarUrl',
+          'uid', 'isPublic', 'username', 'usernameLower', 'avatarId', 'avatarUrl',
           'activeCarId', 'activeCarName', 'carCustom', 'activeDriverId',
           'driverCustomization', 'favoriteVehicle', 'rankTitle', 'racingPoints',
           'wins', 'losses', 'totalRaces', 'championshipsWon', 'achievements',
@@ -117,6 +122,8 @@ service cloud.firestore {
         && data.usernameLower.size() >= 3
         && data.usernameLower.size() <= 24
         && data.usernameLower.matches('^[a-z0-9_\\- ]+$')
+        && data.username.lower() == data.usernameLower
+        && (!('avatarId' in data) || (isValidId(data.avatarId) && data.avatarId.size() <= 64))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300))
         && isValidId(data.activeCarId) && data.activeCarId.size() <= 64
         && (!('activeCarName' in data) || isNonEmptyStr(data.activeCarName, 1, 80))
@@ -144,7 +151,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'userIds', 'requesterId', 'recipientId', 'requesterName',
-          'recipientName', 'status', 'createdAt', 'updatedAt'
+          'recipientName', 'requesterAvatarId', 'recipientAvatarId',
+          'status', 'createdAt', 'updatedAt'
         ])
         && data.id == friendshipId
         && isValidId(data.id)
@@ -157,6 +165,8 @@ service cloud.firestore {
         && (data.recipientId in data.userIds)
         && (!('requesterName' in data) || isNonEmptyStr(data.requesterName, 1, 24))
         && (!('recipientName' in data) || isNonEmptyStr(data.recipientName, 1, 24))
+        && (!('requesterAvatarId' in data) || (isValidId(data.requesterAvatarId) && data.requesterAvatarId.size() <= 64))
+        && (!('recipientAvatarId' in data) || (isValidId(data.recipientAvatarId) && data.recipientAvatarId.size() <= 64))
         && (data.status == 'pending' || data.status == 'accepted');
     }
 
@@ -169,7 +179,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'entryId', 'uid', 'isPublic', 'period', 'periodKey', 'username',
-          'avatarUrl', 'activeCarId', 'rankTitle', 'racingPoints', 'wins',
+          'avatarId', 'avatarUrl', 'activeCarId', 'rankTitle', 'racingPoints', 'wins',
           'losses', 'totalRaces', 'championshipsWon', 'winRate', 'updatedAt'
         ])
         && data.entryId == entryId
@@ -179,6 +189,7 @@ service cloud.firestore {
         && (data.period == 'daily' || data.period == 'weekly' || data.period == 'all_time')
         && isNonEmptyStr(data.periodKey, 4, 24)
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 24
+        && (!('avatarId' in data) || (isValidId(data.avatarId) && data.avatarId.size() <= 64))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300))
         && (!('activeCarId' in data) || (isValidId(data.activeCarId) && data.activeCarId.size() <= 64))
         && (!('rankTitle' in data) || isNonEmptyStr(data.rankTitle, 2, 40))
@@ -242,6 +253,24 @@ service cloud.firestore {
         && (!('invitedUids' in data) || isBoundedList(data.invitedUids, 16));
     }
 
+    // Validation Blueprint: NicknameReservation (/nicknames/{nicknameKey})
+    function isValidNicknameReservation(data, nicknameKey) {
+      return data.keys().hasAll(['uid', 'nickname', 'nicknameLower', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'nickname', 'nicknameLower', 'createdAt', 'updatedAt'])
+        && isValidId(nicknameKey) && nicknameKey.size() >= 3 && nicknameKey.size() <= 24
+        && isValidId(data.uid)
+        && data.nickname is string
+        && data.nickname.size() >= 3
+        && data.nickname.size() <= 24
+        && data.nickname.matches('^[a-zA-Z0-9_\\- ]+$')
+        && data.nicknameLower is string
+        && data.nicknameLower.size() >= 3
+        && data.nicknameLower.size() <= 24
+        && data.nicknameLower.matches('^[a-z0-9_\\- ]+$')
+        && data.nickname.lower() == data.nicknameLower
+        && data.nicknameLower.replace(' ', '_') == nicknameKey;
+    }
+
     // Boot Connection Probe
     match /test/connection {
       allow get: if true;
@@ -261,8 +290,17 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (
+          incoming().usernameLower == existing().usernameLower
+          || isAdmin()
+          || !('nicknameClaimed' in existing())
+          || existing().nicknameClaimed == false
+          || !('lastNicknameChangeAt' in existing())
+          || (request.time.toMillis() - existing().lastNicknameChangeAt >= 86400000)
+        )
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'usernameLower', 'email', 'cash', 'reputation', 'xp',
+          'username', 'usernameLower', 'avatarId', 'nicknameClaimed',
+          'lastNicknameChangeAt', 'email', 'cash', 'reputation', 'xp',
           'level', 'activeCarId', 'activeDriverId', 'ownedCars',
           'unlockedDrivers', 'driverCustomization', 'defeatedRivals',
           'completedCareerEvents', 'wonChampionships', 'bestLapTimes',
@@ -287,12 +325,35 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'usernameLower', 'avatarUrl', 'activeCarId',
+          'username', 'usernameLower', 'avatarId', 'avatarUrl', 'activeCarId',
           'activeCarName', 'carCustom', 'activeDriverId',
           'driverCustomization', 'favoriteVehicle', 'rankTitle', 'racingPoints',
           'wins', 'losses', 'totalRaces', 'championshipsWon', 'achievements',
           'level', 'reputation', 'isOnline', 'currentRoomId', 'updatedAt'
         ]);
+    }
+
+    // 2b. Unique Racing Nickname Reservations (/nicknames/{nicknameKey})
+    match /nicknames/{nicknameKey} {
+      allow get: if isValidId(nicknameKey) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(nicknameKey)
+        && isSignedIn()
+        && isValidNicknameReservation(incoming(), nicknameKey)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(nicknameKey)
+        && isSignedIn()
+        && (existing().uid == request.auth.uid || isAdmin())
+        && isValidNicknameReservation(incoming(), nicknameKey)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'nicknameLower', 'updatedAt']);
+      allow delete: if isValidId(nicknameKey)
+        && isSignedIn()
+        && (existing().uid == request.auth.uid || isAdmin());
     }
 
     // 3. Friendships & Requests (/friendships/{friendshipId})
@@ -347,7 +408,7 @@ service cloud.firestore {
         && incoming().periodKey == existing().periodKey
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'avatarUrl', 'activeCarId', 'rankTitle', 'racingPoints',
+          'username', 'avatarId', 'avatarUrl', 'activeCarId', 'rankTitle', 'racingPoints',
           'wins', 'losses', 'totalRaces', 'championshipsWon', 'winRate', 'updatedAt'
         ]);
     }

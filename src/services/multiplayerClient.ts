@@ -12,6 +12,7 @@ import { CARS, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars
 
 export interface ClientIdentityPayload {
   username: string;
+  avatarId?: string;
   avatarUrl?: string;
   carId: string;
   carCustom: PlayerSaveData['ownedCars'][string]['customization'];
@@ -33,6 +34,7 @@ export function buildIdentityPayload(
   const owned = save.ownedCars[car.id];
   return {
     username,
+    avatarId: save.avatarId,
     avatarUrl,
     carId: car.id,
     carCustom: owned ? owned.customization : createDefaultCustomization(car),

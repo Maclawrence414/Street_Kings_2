@@ -3,9 +3,11 @@ import { ReactNode } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { CARS } from '../data/cars';
 import { DRIVER_BUILDS } from '../data/characters';
-import { PlayerSaveData } from '../types/game';
+import { GameSettings, PlayerSaveData } from '../types/game';
 import { xpForNextLevel } from '../utils/storage';
+import { AvatarPortrait } from './AvatarPortrait';
 import { HubRaceBackground } from './HubRaceBackground';
+import { MusicPlayerBar } from './MusicPlayerBar';
 
 export type HubTab = 'play' | 'multiplayer' | 'garage' | 'dealership' | 'driver' | 'rivals' | 'stats';
 
@@ -14,6 +16,7 @@ interface HubLayoutProps {
   onSelectTab: (tab: HubTab) => void;
   onOpenSettings: () => void;
   onOpenAuth?: () => void;
+  onUpdateSettings: (next: GameSettings) => void;
   onlineUsername?: string | null;
   onlineCount?: number;
   pendingInviteCount?: number;
@@ -36,6 +39,7 @@ export function HubLayout({
   onSelectTab,
   onOpenSettings,
   onOpenAuth,
+  onUpdateSettings,
   onlineUsername,
   onlineCount = 0,
   pendingInviteCount = 0,
@@ -97,18 +101,23 @@ export function HubLayout({
             })}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Compact Music Player & Settings */}
+          <div className="flex items-center gap-2 shrink-0">
+            <MusicPlayerBar
+              settings={save.settings}
+              onUpdateSettings={onUpdateSettings}
+              variant="header"
+            />
             <button
               type="button"
               onClick={() => {
                 soundEngine.playUiClick();
                 onOpenSettings();
               }}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-100 bg-[#161B26]/75 hover:bg-[#1E2535]/90 border border-white/15 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              className="h-9 inline-flex items-center gap-2 px-3.5 text-xs font-semibold text-slate-100 bg-[#161B26]/75 hover:bg-[#1E2535]/90 border border-white/15 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
             >
               <Settings className="w-3.5 h-3.5 text-amber-500" />
-              <span>Settings</span>
+              <span className="hidden sm:inline">Settings</span>
             </button>
           </div>
         </div>
@@ -164,8 +173,17 @@ export function HubLayout({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-slate-200">
-            <span className="text-slate-300">Driver</span>
-            <span className="font-semibold text-white">{activeDriver.name}</span>
+            <button
+              type="button"
+              onClick={() => onSelectTab('stats')}
+              className="inline-flex items-center gap-2 hover:text-amber-300 transition-colors cursor-pointer"
+              title="Open Player Profile"
+            >
+              <AvatarPortrait avatarId={save.avatarId} size={24} rounded="lg" showFrame />
+              <span className="font-semibold text-white">
+                {onlineUsername || save.nickname || activeDriver.name}
+              </span>
+            </button>
             <span className="text-white/25" aria-hidden="true">/</span>
             <span className="text-slate-300">Active Ride</span>
             <span className="font-semibold text-white">
@@ -179,7 +197,7 @@ export function HubLayout({
                 className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold cursor-pointer hover:underline"
               >
                 <Wifi className="w-3.5 h-3.5" />
-                <span>{onlineUsername}</span>
+                <span>Online</span>
                 {onlineCount > 0 && <span className="text-slate-400 font-mono-tabular">({onlineCount})</span>}
               </button>
             ) : (

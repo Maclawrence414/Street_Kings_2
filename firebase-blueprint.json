@@ -8,6 +8,9 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\- ]+$" },
         "usernameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_\\- ]+$" },
+        "avatarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nicknameClaimed": { "type": "boolean" },
+        "lastNicknameChangeAt": { "type": "number" },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "cash": { "type": "number" },
         "reputation": { "type": "number" },
@@ -42,6 +45,7 @@
         "isPublic": { "type": "boolean" },
         "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\- ]+$" },
         "usernameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_\\- ]+$" },
+        "avatarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "avatarUrl": { "type": "string", "maxLength": 300 },
         "activeCarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "activeCarName": { "type": "string", "maxLength": 80 },
@@ -76,6 +80,8 @@
         "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "requesterName": { "type": "string", "minLength": 1, "maxLength": 24 },
         "recipientName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "requesterAvatarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientAvatarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "status": { "type": "string", "enum": ["pending", "accepted"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -93,6 +99,7 @@
         "period": { "type": "string", "enum": ["daily", "weekly", "all_time"] },
         "periodKey": { "type": "string", "maxLength": 24 },
         "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "avatarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "avatarUrl": { "type": "string", "maxLength": 300 },
         "activeCarId": { "type": "string", "maxLength": 64 },
         "rankTitle": { "type": "string", "maxLength": 40 },
@@ -146,6 +153,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["roomId", "code", "name", "hostId", "visibility", "mode", "environmentId", "laps", "maxPlayers", "status", "participantIds", "createdAt", "updatedAt"]
+    },
+    "NicknameReservation": {
+      "title": "NicknameReservation",
+      "description": "Unique case-insensitive racing nickname reservation enforcing one owner per nickname without exposing PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nickname": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\- ]+$" },
+        "nicknameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_\\- ]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nickname", "nicknameLower", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -156,6 +176,10 @@
     "/publicProfiles/{userId}": {
       "schema": { "$ref": "#/entities/PublicProfile" },
       "description": "Public racer cards, online visibility, vehicle livery previews, and competitive record."
+    },
+    "/nicknames/{nicknameKey}": {
+      "schema": { "$ref": "#/entities/NicknameReservation" },
+      "description": "Unique racing nickname reservations enforcing case-insensitive uniqueness."
     },
     "/friendships/{friendshipId}": {
       "schema": { "$ref": "#/entities/Friendship" },

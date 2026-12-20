@@ -1,4 +1,5 @@
 import { EngineSoundProfile } from '../types/game';
+import { musicPlayer } from './musicPlayer';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -21,8 +22,6 @@ class SoundEngine {
   private nitroGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
-  private musicTimer: number | null = null;
-  private musicStep = 0;
 
   private masterVol = 0.7;
   private sfxVol = 0.8;
@@ -68,6 +67,7 @@ class SoundEngine {
     if (this.masterGain) this.masterGain.gain.value = master;
     if (this.sfxGain) this.sfxGain.gain.value = sfx;
     if (this.musicGain) this.musicGain.gain.value = music;
+    musicPlayer.setVolumes(master, music);
   }
 
   public playUiClick(pitch = 620): void {
@@ -399,42 +399,11 @@ class SoundEngine {
   }
 
   public startRaceMusic(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || !this.musicGain || this.musicTimer !== null) return;
-    const bassNotes = [55, 55, 65.41, 55, 73.42, 65.41, 82.41, 73.42];
-    this.musicStep = 0;
-    this.musicTimer = window.setInterval(() => {
-      if (!this.ctx || !this.musicGain || this.musicVol <= 0.01) return;
-      const now = this.ctx.currentTime;
-      const note = bassNotes[Math.floor(this.musicStep / 2) % bassNotes.length];
-      const isOffbeat = this.musicStep % 2 === 1;
-
-      const osc = this.ctx.createOscillator();
-      const filter = this.ctx.createBiquadFilter();
-      const gain = this.ctx.createGain();
-
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(isOffbeat ? note * 2 : note, now);
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(isOffbeat ? 520 : 380, now);
-      gain.gain.setValueAtTime(0.09, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.musicGain);
-      osc.start(now);
-      osc.stop(now + 0.15);
-
-      this.musicStep++;
-    }, 155);
+    // Handled smoothly by MusicPlayer with full Pop & Rock tracks and section crossfades
   }
 
   public stopRaceMusic(): void {
-    if (this.musicTimer !== null) {
-      clearInterval(this.musicTimer);
-      this.musicTimer = null;
-    }
+    // Handled smoothly by MusicPlayer when transitioning to Victory or Hub
   }
 }
 
