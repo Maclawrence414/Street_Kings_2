@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { drawDetailedCar } from '../engine/carRenderer';
+import { drawCarStudioView, ShowroomViewMode } from '../engine/carRenderer';
 import { CarCustomization, CarDefinition } from '../types/game';
 
 interface CarPreviewCanvasProps {
@@ -8,6 +8,8 @@ interface CarPreviewCanvasProps {
   headlightsOn?: boolean;
   revving?: boolean;
   autoSpin?: boolean;
+  viewMode?: ShowroomViewMode;
+  showFloorRing?: boolean;
   scale?: number;
   className?: string;
 }
@@ -18,6 +20,8 @@ export function CarPreviewCanvas({
   headlightsOn = true,
   revving = false,
   autoSpin = true,
+  viewMode = 'turntable',
+  showFloorRing = true,
   scale = 2.45,
   className = '',
 }: CarPreviewCanvasProps) {
@@ -48,49 +52,53 @@ export function CarPreviewCanvas({
           canvas.height = Math.floor(h * dpr);
         }
 
-        if (autoSpin && !dragRef.current.active) {
+        if (viewMode === 'turntable' && autoSpin && !dragRef.current.active) {
           angleRef.current += dt * 0.38;
         }
         if (revving) {
           wheelSpinRef.current += dt * 16;
+        } else if (viewMode === 'side' && autoSpin) {
+          wheelSpinRef.current += dt * 1.4;
         }
 
         ctx.save();
         ctx.scale(dpr, dpr);
         ctx.clearRect(0, 0, w, h);
 
-        // Turntable floor ring
         const cx = w * 0.5;
-        const cy = h * 0.52;
-        const ringGrad = ctx.createRadialGradient(cx, cy, 12, cx, cy, Math.min(w, h) * 0.44);
-        ringGrad.addColorStop(0, 'rgba(245, 158, 11, 0.14)');
-        ringGrad.addColorStop(0.65, 'rgba(255, 255, 255, 0.03)');
-        ringGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = ringGrad;
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, Math.min(w, h) * 0.44, Math.min(w, h) * 0.3, 0, 0, Math.PI * 2);
-        ctx.fill();
+        const cy = viewMode === 'turntable' ? h * 0.52 : h * 0.62;
 
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, Math.min(w, h) * 0.38, Math.min(w, h) * 0.24, 0, 0, Math.PI * 2);
-        ctx.stroke();
+        if (showFloorRing) {
+          const ringY = viewMode === 'turntable' ? cy : cy + scale * 16;
+          const ringGrad = ctx.createRadialGradient(cx, ringY, 12, cx, ringY, Math.min(w, h) * 0.44);
+          ringGrad.addColorStop(0, 'rgba(245, 158, 11, 0.16)');
+          ringGrad.addColorStop(0.65, 'rgba(255, 255, 255, 0.03)');
+          ringGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = ringGrad;
+          ctx.beginPath();
+          ctx.ellipse(cx, ringY, Math.min(w, h) * 0.44, Math.min(w, h) * (viewMode === 'turntable' ? 0.3 : 0.12), 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.ellipse(cx, ringY, Math.min(w, h) * 0.38, Math.min(w, h) * (viewMode === 'turntable' ? 0.24 : 0.09), 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
         ctx.save();
         ctx.translate(cx, cy);
         ctx.scale(scale, scale);
-        ctx.rotate(angleRef.current);
 
-        drawDetailedCar(ctx, car, customization, {
+        drawCarStudioView(ctx, car, customization, viewMode, angleRef.current, {
           steerAngle: Math.sin(now * 0.0014) * 0.18,
           wheelSpin: wheelSpinRef.current,
-          braking: false,
+          braking: viewMode === 'rear' && !revving,
           reversing: false,
           nitroActive: revving,
           headlightsOn,
           lightIntensity: 0.26,
-          throttleVib: revving ? 0.95 : 0.15,
+          throttleVib: revving ? 0.95 : 0.12,
           speedNorm: revving ? 0.8 : 0,
           timeSec: now * 0.001,
         });
@@ -104,16 +112,18 @@ export function CarPreviewCanvas({
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [car, customization, headlightsOn, revving, autoSpin, scale]);
+  }, [car, customization, headlightsOn, revving, autoSpin, viewMode, showFloorRing, scale]);
 
   return (
     <canvas
       ref={canvasRef}
       onPointerDown={(e) => {
-        dragRef.current = { active: true, lastX: e.clientX };
+        if (viewMode === 'turntable') {
+          dragRef.current = { active: true, lastX: e.clientX };
+        }
       }}
       onPointerMove={(e) => {
-        if (!dragRef.current.active) return;
+        if (!dragRef.current.active || viewMode !== 'turntable') return;
         const dx = e.clientX - dragRef.current.lastX;
         dragRef.current.lastX = e.clientX;
         angleRef.current += dx * 0.012;
@@ -124,8 +134,8 @@ export function CarPreviewCanvas({
       onPointerLeave={() => {
         dragRef.current.active = false;
       }}
-      className={`w-full h-full cursor-grab active:cursor-grabbing touch-none ${className}`}
-      aria-label={`Interactive 2D preview of ${car.brand} ${car.name}`}
+      className={`w-full h-full ${viewMode === 'turntable' ? 'cursor-grab active:cursor-grabbing' : ''} touch-none ${className}`}
+      aria-label={`${viewMode} studio preview of ${car.brand} ${car.name}`}
     />
   );
 }

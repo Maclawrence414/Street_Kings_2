@@ -1,10 +1,12 @@
-import { ArrowUp, CircleStop, Flame, Pause, Play, RotateCcw, Trophy, Wind } from 'lucide-react';
+import { ArrowUp, CircleStop, Flame, Pause, Play, RotateCcw, Swords, Trophy, Wind } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
+import { CARS, createDefaultCustomization } from '../data/cars';
 import { ENVIRONMENTS } from '../data/environments';
-import { CHAMPIONSHIPS } from '../data/rivals';
+import { CHAMPIONSHIPS, RIVALS } from '../data/rivals';
 import { HudSnapshot, RaceEngine } from '../engine/raceEngine';
-import { PlayerSaveData, RaceConfig, RaceResult } from '../types/game';
+import { CarCustomization, PlayerSaveData, RaceConfig, RaceResult } from '../types/game';
+import { CarPreviewCanvas } from './CarPreviewCanvas';
 
 interface RaceViewProps {
   config: RaceConfig;
@@ -35,8 +37,20 @@ export function RaceView({
   const [paused, setPaused] = useState(false);
   const [result, setResult] = useState<RaceResult | null>(null);
   const [runNonce, setRunNonce] = useState(0);
+  const [rivalIntroOpen, setRivalIntroOpen] = useState<boolean>(Boolean(config.rivalId));
 
   const env = useMemo(() => ENVIRONMENTS.find((e) => e.id === config.environmentId) || ENVIRONMENTS[0], [config.environmentId]);
+  const activeRival = useMemo(() => (config.rivalId ? RIVALS.find((r) => r.id === config.rivalId) || null : null), [config.rivalId]);
+  const rivalCar = useMemo(() => (activeRival ? CARS.find((c) => c.id === activeRival.carId) || CARS[2] : null), [activeRival]);
+  const rivalCarCustom: CarCustomization | null = useMemo(() => {
+    if (!activeRival || !rivalCar) return null;
+    return {
+      ...createDefaultCustomization(rivalCar),
+      ...(activeRival.carCustom || {}),
+      paintColor: activeRival.carColor,
+      neonColor: activeRival.carNeon,
+    };
+  }, [activeRival, rivalCar]);
 
   const showTouchControls = useMemo(() => {
     if (save.settings.touchControls === 'always') return true;
@@ -69,7 +83,20 @@ export function RaceView({
     engineRef.current = engine;
     engine.start();
 
+    let introTimer: number | undefined;
+    if (config.rivalId) {
+      setRivalIntroOpen(true);
+      engine.setPaused(true);
+      introTimer = window.setTimeout(() => {
+        setRivalIntroOpen(false);
+        engine.setPaused(false);
+      }, 2800);
+    } else {
+      setRivalIntroOpen(false);
+    }
+
     return () => {
+      if (introTimer) window.clearTimeout(introTimer);
       engine.destroy();
       engineRef.current = null;
     };
@@ -538,12 +565,79 @@ export function RaceView({
         </div>
       )}
 
+      {/* Pre-Race Rival Showdown Presentation */}
+      {rivalIntroOpen && activeRival && rivalCar && rivalCarCustom && !result && (
+        <div className="absolute inset-0 z-35 bg-[#090B10]/90 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-amber-500/45 bg-[#10141E]/95 overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] p-6 space-y-5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 text-amber-400 font-bold tracking-wide">
+                <Swords className="w-4 h-4" />
+                STREET KING 2 · RIVAL SHOWDOWN
+              </span>
+              <span className="text-slate-300 font-mono-tabular">
+                {env.city} · {env.name}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
+              <div className="sm:col-span-4 flex flex-col items-center text-center space-y-2">
+                <img
+                  src={activeRival.portraitUrl}
+                  alt={activeRival.name}
+                  referrerPolicy="no-referrer"
+                  className="w-28 h-28 rounded-2xl object-cover border-2 border-amber-400 shadow-[0_0_24px_rgba(245,158,11,0.3)]"
+                />
+                <div>
+                  <div className="text-[11px] text-amber-400 font-semibold">{activeRival.title}</div>
+                  <div className="font-display text-2xl font-extrabold text-white">
+                    {activeRival.name} "{activeRival.nickname}"
+                  </div>
+                  <div className="text-xs font-mono-tabular text-slate-400">Record {activeRival.record}</div>
+                </div>
+              </div>
+
+              <div className="sm:col-span-8 space-y-3">
+                <div className="h-32 rounded-xl bg-[#090B10] border border-white/10 relative overflow-hidden">
+                  <CarPreviewCanvas
+                    car={rivalCar}
+                    customization={rivalCarCustom}
+                    viewMode="side"
+                    headlightsOn
+                    revving
+                    scale={1.85}
+                  />
+                  <div className="absolute top-2 left-3 text-xs font-bold text-white">
+                    {rivalCar.brand} {rivalCar.name}
+                  </div>
+                </div>
+                <p className="text-xs text-slate-300">{activeRival.drivingTraits}</p>
+                <p className="text-xs italic text-amber-300">"{activeRival.quote}"</p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(780);
+                  setRivalIntroOpen(false);
+                  engineRef.current?.setPaused(false);
+                }}
+                className="px-6 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs cursor-pointer"
+              >
+                Start Duel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Pause Overlay */}
-      {paused && !result && (
+      {paused && !rivalIntroOpen && !result && (
         <div className="absolute inset-0 z-30 bg-[#0B0D11]/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#131720] border border-white/10 rounded-xl p-6 space-y-5">
             <div>
-              <p className="text-xs text-amber-400">{env.name}</p>
+              <p className="text-xs text-amber-400">STREET KING 2 · {env.name}</p>
               <h2 className="font-display text-3xl font-extrabold text-white">Race Paused</h2>
             </div>
 
@@ -586,7 +680,7 @@ export function RaceView({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-medium text-amber-400">
-                  {env.name} · {config.mode.replace('_', ' ').toUpperCase()}
+                  STREET KING 2 · {env.name} · {config.mode.replace('_', ' ').toUpperCase()}
                 </p>
                 <h2 className="font-display text-4xl font-extrabold text-white mt-0.5">
                   {result.eliminated

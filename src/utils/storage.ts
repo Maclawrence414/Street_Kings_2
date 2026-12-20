@@ -1,7 +1,9 @@
 import { CARS, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars';
+import { createDefaultDriverCustomization, DRIVER_BUILDS } from '../data/characters';
 import { GameSettings, PlayerSaveData } from '../types/game';
 
-const STORAGE_KEY = 'street_kings_save_v1';
+const STORAGE_KEY = 'street_king_2_save_v1';
+const LEGACY_STORAGE_KEY = 'street_kings_save_v1';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   masterVolume: 0.7,
@@ -16,6 +18,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
 
 export function createInitialSaveData(): PlayerSaveData {
   const starterCar = CARS[0];
+  const starterDriver = DRIVER_BUILDS[0];
   return {
     cash: 2500,
     reputation: 0,
@@ -29,6 +32,9 @@ export function createInitialSaveData(): PlayerSaveData {
         customization: createDefaultCustomization(starterCar),
       },
     },
+    activeDriverId: starterDriver.id,
+    unlockedDrivers: [starterDriver.id],
+    driverCustomization: createDefaultDriverCustomization(starterDriver.id),
     defeatedRivals: [],
     completedCareerEvents: [],
     wonChampionships: [],
@@ -52,7 +58,7 @@ export function createInitialSaveData(): PlayerSaveData {
 
 export function loadSaveData(): PlayerSaveData {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return createInitialSaveData();
     const parsed = JSON.parse(raw) as Partial<PlayerSaveData>;
     const initial = createInitialSaveData();
@@ -62,6 +68,14 @@ export function loadSaveData(): PlayerSaveData {
       ownedCars: {
         ...initial.ownedCars,
         ...(parsed.ownedCars || {}),
+      },
+      unlockedDrivers:
+        Array.isArray(parsed.unlockedDrivers) && parsed.unlockedDrivers.length > 0
+          ? parsed.unlockedDrivers
+          : initial.unlockedDrivers,
+      driverCustomization: {
+        ...initial.driverCustomization,
+        ...(parsed.driverCustomization || {}),
       },
       stats: {
         ...initial.stats,

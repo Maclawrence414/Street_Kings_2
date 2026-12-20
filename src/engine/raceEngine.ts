@@ -1,11 +1,13 @@
 import { soundEngine } from '../audio/soundEngine';
 import { CARS, computeEffectiveStats, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars';
+import { DRIVER_BUILDS } from '../data/characters';
 import { ENVIRONMENTS } from '../data/environments';
 import { RIVALS } from '../data/rivals';
 import {
   CarCustomization,
   CarDefinition,
   CarStats,
+  DriverPerks,
   EnvironmentDefinition,
   GameSettings,
   PlayerSaveData,
@@ -150,6 +152,7 @@ export class RaceEngine {
   private config: RaceConfig;
   private save: PlayerSaveData;
   private settings: GameSettings;
+  private playerPerks: DriverPerks;
   private env: EnvironmentDefinition;
   private track: BuiltTrack;
 
@@ -229,6 +232,8 @@ export class RaceEngine {
     this.config = config;
     this.save = save;
     this.settings = save.settings;
+    const activeDriver = DRIVER_BUILDS.find((d) => d.id === save.activeDriverId) || DRIVER_BUILDS[0];
+    this.playerPerks = activeDriver.perks;
     this.onHudUpdate = callbacks.onHudUpdate;
     this.onPauseToggle = callbacks.onPauseToggle;
     this.onFinish = callbacks.onFinish;
@@ -252,7 +257,16 @@ export class RaceEngine {
   private initRacers(): void {
     const owned = this.save.ownedCars[this.save.activeCarId];
     const playerCar = CARS.find((c) => c.id === this.save.activeCarId) || CARS[0];
-    const playerStats = computeEffectiveStats(playerCar, owned ? owned.upgrades : DEFAULT_UPGRADES);
+    const rawStats = computeEffectiveStats(playerCar, owned ? owned.upgrades : DEFAULT_UPGRADES);
+    const p = this.playerPerks;
+    const playerStats: CarStats = {
+      maxSpeed: rawStats.maxSpeed * (1 + p.speedBonusPct / 100),
+      acceleration: rawStats.acceleration * (1 + p.accelBonusPct / 100),
+      handling: rawStats.handling * (1 + p.handlingBonusPct / 100),
+      braking: rawStats.braking * (1 + p.brakingBonusPct / 100),
+      nitroCapacity: rawStats.nitroCapacity,
+      durability: rawStats.durability,
+    };
     const playerCustom = owned ? owned.customization : createDefaultCustomization(playerCar);
 
     const startSamples = this.track.samples;
@@ -358,12 +372,9 @@ export class RaceEngine {
       const rStats = computeEffectiveStats(rCar, rUpgrades);
       const rCustom: CarCustomization = {
         ...createDefaultCustomization(rCar),
+        ...(rival.carCustom || {}),
         paintColor: rival.carColor,
         neonColor: rival.carNeon,
-        spoiler: 'gt_wing',
-        bodyKit: 'widebody',
-        decal: 'side_slash',
-        decalColor: '#F59E0B',
       };
       this.racers.push(
         makeRacer(rival.id, `${rival.name} "${rival.nickname}"`, false, rCar, rCustom, rStats, 1, rival.style, rival.difficulty)
@@ -375,6 +386,7 @@ export class RaceEngine {
     const count = this.config.mode === 'elimination' ? 4 : 5;
     const aiNames = ['K. Sato', 'M. Cruz', 'J. Mercer', 'A. Novak', 'R. Sterling'];
     const aiColors = ['#38BDF8', '#10B981', '#F97316', '#A855F7', '#E11D48'];
+    const aiDecals: CarCustomization['decal'][] = ['twin_stripes', 'side_slash', 'geometric', 'number_plate', 'kanji_drift'];
     const aiStyles: RivalStyle[] = ['precision', 'aggressive', 'drift_master', 'speed_demon', 'heavy_blocker'];
 
     const playerPower = playerStats.maxSpeed + playerStats.acceleration;
@@ -400,7 +412,7 @@ export class RaceEngine {
         ...createDefaultCustomization(car),
         paintColor: aiColors[i % aiColors.length],
         spoiler: i % 2 === 0 ? 'street_lip' : 'gt_wing',
-        decal: i % 2 === 0 ? 'twin_stripes' : 'none',
+        decal: aiDecals[i % aiDecals.length],
       };
       const skillVariance = diffBase + (i === 0 ? 0.04 : -i * 0.025);
       this.racers.push(
@@ -713,12 +725,15 @@ export class RaceEngine {
     if (speedKmh > this.topSpeedKmh) this.topSpeedKmh = speedKmh;
     this.distanceMeters += speed * dt * 0.12;
 
-    // Drift scoring
+    // Drift scoring (scaled by active driver drift & nitro recharge perks)
     if (r.drifting && speed > 140) {
       this.driftHoldTimer += dt;
       this.driftMultiplier = Math.min(5, 1 + Math.floor(this.driftHoldTimer / 1.4));
-      this.activeDriftPoints += dt * 420 * (0.5 + Math.abs(r.slipAngle) * 1.4) * this.driftMultiplier;
-      r.nitro = Math.min(r.maxNitro, r.nitro + dt * 7.5);
+      const driftPerkMult = 1 + this.playerPerks.driftBonusPct / 100;
+      const rechargeMult = 1 + this.playerPerks.nitroRechargePct / 100;
+      this.activeDriftPoints +=
+        dt * 420 * (0.5 + Math.abs(r.slipAngle) * 1.4) * this.driftMultiplier * driftPerkMult;
+      r.nitro = Math.min(r.maxNitro, r.nitro + dt * 7.5 * rechargeMult);
     } else if (this.activeDriftPoints > 0) {
       const banked = Math.round(this.activeDriftPoints);
       if (banked >= 50) {
@@ -839,11 +854,13 @@ export class RaceEngine {
     const rightX = -fwdY;
     const rightY = fwdX;
 
-    // Instant Nitro activation (works immediately on press, even without holding W)
+    // Instant Nitro activation (works immediately on press, scaled by driver nitro duration & recharge perks)
     const wasNitro = r.nitroActive;
+    const drainRate = r.isPlayer ? 20 / Math.max(0.5, 1 + this.playerPerks.nitroDurationPct / 100) : 20;
+    const rechargeRate = r.isPlayer ? 3.8 * (1 + this.playerPerks.nitroRechargePct / 100) : 3.8;
     if (wantNitro && r.nitro > 1.5 && !brake) {
       r.nitroActive = true;
-      r.nitro = Math.max(0, r.nitro - dt * 20);
+      r.nitro = Math.max(0, r.nitro - dt * drainRate);
       if (!wasNitro && r.isPlayer) {
         soundEngine.playNitroIgnite();
         r.vx += fwdX * 52;
@@ -852,7 +869,7 @@ export class RaceEngine {
       }
     } else {
       r.nitroActive = false;
-      r.nitro = Math.min(r.maxNitro, r.nitro + dt * 3.8);
+      r.nitro = Math.min(r.maxNitro, r.nitro + dt * rechargeRate);
     }
 
     let fwdSpeed = r.vx * fwdX + r.vy * fwdY;

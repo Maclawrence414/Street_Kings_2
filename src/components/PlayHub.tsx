@@ -1,7 +1,8 @@
-import { CarFront, Flag, Gauge, Lock, Play, ShieldAlert, Timer, Trophy, Users, Wrench, Zap } from 'lucide-react';
+import { CarFront, Flag, Gauge, Lock, Play, ShieldAlert, Timer, Trophy, UserCheck, Users, Wrench, Zap } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { CARS, computeEffectiveStats, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars';
+import { DRIVER_BUILDS } from '../data/characters';
 import { ENVIRONMENTS } from '../data/environments';
 import { CAREER_EVENTS, CHAMPIONSHIPS, GAME_MODES, RIVALS } from '../data/rivals';
 import { EnvironmentDefinition, EnvironmentId, GameModeId, PlayerSaveData, RaceConfig } from '../types/game';
@@ -10,7 +11,7 @@ import { CarPreviewCanvas } from './CarPreviewCanvas';
 interface PlayHubProps {
   save: PlayerSaveData;
   onStartRace: (config: RaceConfig) => void;
-  onNavigate: (tab: 'garage' | 'dealership' | 'rivals') => void;
+  onNavigate: (tab: 'garage' | 'dealership' | 'driver' | 'rivals') => void;
 }
 
 const MODE_ICON_MAP: Record<GameModeId, typeof Flag> = {
@@ -153,7 +154,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
           <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
             <div className="space-y-2">
               <p className="text-xs font-medium text-amber-400">
-                Tokyo · New York · London · Dubai · Los Angeles · {save.defeatedRivals.length}/{RIVALS.length} Rivals Beaten
+                STREET KING 2 · Tokyo · New York · London · Dubai · Los Angeles · {save.defeatedRivals.length}/{RIVALS.length} Rivals Beaten
               </p>
               <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white leading-[0.96] text-balance">
                 Own the Streets. Claim the Crown.
@@ -276,8 +277,8 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
         </div>
       </section>
 
-      {/* Quick Visual Access Cards for Garage & Car Collection */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Quick Visual Access Cards for Garage, Showroom & Driver Customisation */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <button
           type="button"
           onClick={() => {
@@ -295,7 +296,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
           <div className="absolute inset-0 bg-gradient-to-r from-[#0B0D11]/92 via-[#0B0D11]/70 to-transparent" />
           <div className="relative z-10 h-full p-5 flex items-center justify-between">
             <div>
-              <div className="text-xs text-amber-400 font-semibold">Upgrades · Paint · Body Kits</div>
+              <div className="text-xs text-amber-400 font-semibold">Visual Parts · Paint · Body Kits</div>
               <div className="font-display text-2xl font-extrabold text-white mt-0.5">Tuning Garage</div>
             </div>
             <Wrench className="w-7 h-7 text-amber-400 opacity-85 group-hover:rotate-12 transition-transform" />
@@ -311,8 +312,8 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
           className="group relative rounded-xl overflow-hidden border border-white/12 hover:border-sky-400/70 h-32 text-left transition-all duration-200 cursor-pointer"
         >
           <img
-            src="/src/assets/images/mode_time_trial_highway_1797703752923.jpg"
-            alt="Car Collection & Dealership"
+            src="/src/assets/images/showroom_luxury_atelier_1797704649429.jpg"
+            alt="Car Collection & Showroom"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
           />
@@ -322,9 +323,35 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
               <div className="text-xs text-sky-400 font-semibold">
                 {Object.keys(save.ownedCars).length} / {CARS.length} Vehicles Owned
               </div>
-              <div className="font-display text-2xl font-extrabold text-white mt-0.5">Car Collection & Showroom</div>
+              <div className="font-display text-2xl font-extrabold text-white mt-0.5">Car Showroom</div>
             </div>
             <CarFront className="w-7 h-7 text-sky-400 opacity-85 group-hover:translate-x-1 transition-transform" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playUiClick(680);
+            onNavigate('driver');
+          }}
+          className="group relative rounded-xl overflow-hidden border border-white/12 hover:border-emerald-400/70 h-32 text-left transition-all duration-200 cursor-pointer"
+        >
+          <img
+            src="/src/assets/images/showroom_carbon_vault_1797704649655.jpg"
+            alt="Driver Customisation & Builds"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0B0D11]/92 via-[#0B0D11]/70 to-transparent" />
+          <div className="relative z-10 h-full p-5 flex items-center justify-between">
+            <div>
+              <div className="text-xs text-emerald-400 font-semibold">
+                {(DRIVER_BUILDS.find((d) => d.id === save.activeDriverId) || DRIVER_BUILDS[0]).name}
+              </div>
+              <div className="font-display text-2xl font-extrabold text-white mt-0.5">Driver Atelier</div>
+            </div>
+            <UserCheck className="w-7 h-7 text-emerald-400 opacity-85 group-hover:scale-110 transition-transform" />
           </div>
         </button>
       </section>
@@ -363,7 +390,16 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
             </div>
           ) : selectedMode === 'championship' ? (
             <div className="space-y-4">
-              <h3 className="font-display text-2xl font-bold text-white">Championship Series</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-2xl font-bold text-white">Championship Series</h3>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('rivals')}
+                  className="text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                >
+                  View All Trophies →
+                </button>
+              </div>
               <div className="grid grid-cols-1 gap-3">
                 {CHAMPIONSHIPS.map((champ) => {
                   const locked = save.reputation < champ.requiredRep || save.cash < champ.entryFee;
@@ -371,13 +407,19 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                   return (
                     <div
                       key={champ.id}
-                      className="p-4 rounded-xl bg-[#0B0D11]/70 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      className="relative rounded-xl overflow-hidden bg-[#0B0D11]/85 border border-white/12 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-3 text-xs text-slate-300">
-                          <span>{champ.tier}</span>
+                      <img
+                        src="/src/assets/images/championship_trophy_cup_1797705583992.jpg"
+                        alt={champ.trophyName}
+                        referrerPolicy="no-referrer"
+                        className="absolute right-0 top-0 h-full w-40 object-cover opacity-20 pointer-events-none"
+                      />
+                      <div className="relative z-10 space-y-1">
+                        <div className="flex items-center gap-2 text-xs text-slate-300">
+                          <span className="text-amber-400 font-semibold">{champ.tier}</span>
                           <span>·</span>
-                          <span>3 Extended Races</span>
+                          <span>{champ.trophyName}</span>
                           {won && <span className="text-emerald-400 font-semibold">· Won</span>}
                         </div>
                         <h4 className="font-display text-xl font-bold text-white">{champ.name}</h4>
@@ -400,7 +442,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                             championshipStandings: { player: 0 },
                           });
                         }}
-                        className={`px-4 py-2.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
+                        className={`relative z-10 px-4 py-2.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
                           locked
                             ? 'bg-white/5 text-slate-500 cursor-not-allowed'
                             : 'bg-amber-500 hover:bg-amber-400 text-black'
@@ -419,7 +461,16 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
             </div>
           ) : selectedMode === 'rival_battle' ? (
             <div className="space-y-4">
-              <h3 className="font-display text-2xl font-bold text-white">Select Rival</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-2xl font-bold text-white">Select Rival</h3>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('rivals')}
+                  className="text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                >
+                  Open Rivals Roster →
+                </button>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {RIVALS.map((rival) => {
                   const locked = save.reputation < rival.unlockRep;
@@ -434,7 +485,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                         soundEngine.playUiClick();
                         setSelectedRivalId(rival.id);
                       }}
-                      className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                      className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer flex items-center gap-3 ${
                         locked
                           ? 'bg-[#0B0D11]/45 border-white/5 opacity-55 cursor-not-allowed'
                           : active
@@ -442,15 +493,23 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                             : 'bg-[#0B0D11]/65 border-white/10 hover:border-white/25'
                       }`}
                     >
-                      <div className="flex items-center justify-between text-xs text-slate-300 mb-1">
-                        <span>Tier {rival.tier} · {rival.title}</span>
-                        {defeated && <span className="text-emerald-400 font-semibold">Defeated</span>}
-                      </div>
-                      <div className="font-display text-lg font-bold text-white">
-                        {rival.name} <span className="text-amber-400">"{rival.nickname}"</span>
-                      </div>
-                      <div className="text-xs text-slate-300 mt-1 font-mono-tabular">
-                        {locked ? `Unlocks at ${rival.unlockRep} REP` : `$${rival.rewardCash.toLocaleString()} · +${rival.rewardRep} REP`}
+                      <img
+                        src={rival.portraitUrl}
+                        alt={rival.name}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-lg object-cover border border-white/15 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-300">
+                          <span className="truncate">Tier {rival.tier} · {rival.title}</span>
+                          {defeated && <span className="text-emerald-400 font-semibold ml-1">Defeated</span>}
+                        </div>
+                        <div className="font-display text-lg font-bold text-white truncate">
+                          {rival.name} <span className="text-amber-400">"{rival.nickname}"</span>
+                        </div>
+                        <div className="text-[11px] text-slate-300 font-mono-tabular">
+                          {locked ? `Unlocks at ${rival.unlockRep} REP` : `${rival.record} · $${rival.rewardCash.toLocaleString()}`}
+                        </div>
                       </div>
                     </button>
                   );

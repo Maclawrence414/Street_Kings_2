@@ -1,6 +1,6 @@
 {
-  "name": "STREET KINGS",
-  "description": "Underground 2D street racing game with custom vehicles, performance upgrades, rival battles, championship circuits, and 8 distinct city environments.",
+  "name": "STREET KING 2",
+  "description": "Underground 2D street racing game featuring unique custom vehicles, full-body drivers, memorable rivals, career progression, and 8 global city circuits.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

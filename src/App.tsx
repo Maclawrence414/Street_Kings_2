@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { soundEngine } from './audio/soundEngine';
+import { CharacterView } from './components/CharacterView';
 import { DealershipView } from './components/DealershipView';
 import { GarageView } from './components/GarageView';
 import { HubLayout, HubTab } from './components/HubLayout';
@@ -14,6 +15,8 @@ import {
   CarCustomization,
   CarDefinition,
   CarUpgrades,
+  DriverBuild,
+  DriverCustomization,
   GameSettings,
   PlayerSaveData,
   RaceConfig,
@@ -26,6 +29,18 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<HubTab>('play');
   const [activeRace, setActiveRace] = useState<RaceConfig | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [splashOpen, setSplashOpen] = useState(true);
+  const [splashProgress, setSplashProgress] = useState(25);
+
+  useEffect(() => {
+    if (!splashOpen) return;
+    const t1 = window.setTimeout(() => setSplashProgress(100), 120);
+    const t2 = window.setTimeout(() => setSplashOpen(false), 1450);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [splashOpen]);
 
   useEffect(() => {
     persistSaveData(save);
@@ -117,6 +132,39 @@ export default function App() {
         },
       };
     });
+  };
+
+  const handleSelectDriver = (driverId: string) => {
+    setSave((prev) => {
+      if (!prev.unlockedDrivers.includes(driverId)) return prev;
+      return { ...prev, activeDriverId: driverId };
+    });
+  };
+
+  const handleUnlockDriver = (driver: DriverBuild) => {
+    setSave((prev) => {
+      if (
+        prev.unlockedDrivers.includes(driver.id) ||
+        prev.reputation < driver.unlockRep ||
+        prev.cash < driver.price
+      ) {
+        return prev;
+      }
+      soundEngine.playPurchase();
+      return {
+        ...prev,
+        cash: prev.cash - driver.price,
+        activeDriverId: driver.id,
+        unlockedDrivers: [...prev.unlockedDrivers, driver.id],
+      };
+    });
+  };
+
+  const handleUpdateDriverCustomization = (next: DriverCustomization) => {
+    setSave((prev) => ({
+      ...prev,
+      driverCustomization: next,
+    }));
   };
 
   const handleCompleteRace = (config: RaceConfig, rawResult: RaceResult): RaceResult => {
@@ -241,6 +289,47 @@ export default function App() {
     );
   }
 
+  if (splashOpen) {
+    return (
+      <div className="relative w-screen h-screen overflow-hidden bg-[#090B10] flex items-center justify-center p-6">
+        <img
+          src="/src/assets/images/street_king_2_splash_1797705582726.jpg"
+          alt="STREET KING 2"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover opacity-55"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/55 to-[#090B10]/70" />
+        <div className="relative z-10 max-w-xl w-full text-center space-y-6">
+          <div className="space-y-2">
+            <p className="text-xs font-semibold tracking-widest text-amber-400">UNDERGROUND STREET RACING</p>
+            <h1 className="font-display text-6xl sm:text-7xl font-extrabold tracking-wider text-white">
+              STREET <span className="text-amber-500">KING 2</span>
+            </h1>
+          </div>
+          <div className="max-w-xs mx-auto space-y-2">
+            <div className="h-1.5 bg-white/15 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-amber-500 transition-all duration-1000 ease-out"
+                style={{ width: `${splashProgress}%` }}
+              />
+            </div>
+            <div className="text-[11px] text-slate-300 font-mono-tabular">Loading City Circuits & Garage</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playUiClick(740);
+              setSplashOpen(false);
+            }}
+            className="px-7 py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer shadow-[0_0_28px_rgba(245,158,11,0.38)]"
+          >
+            Enter Streets
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
       <HubLayout
@@ -269,6 +358,15 @@ export default function App() {
             save={save}
             onBuyCar={handleBuyCar}
             onSelectCar={handleSelectCar}
+            onOpenGarage={() => setActiveTab('garage')}
+          />
+        )}
+        {activeTab === 'driver' && (
+          <CharacterView
+            save={save}
+            onSelectDriver={handleSelectDriver}
+            onUnlockDriver={handleUnlockDriver}
+            onUpdateCustomization={handleUpdateDriverCustomization}
           />
         )}
         {activeTab === 'rivals' && (

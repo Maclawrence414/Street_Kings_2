@@ -1,4 +1,4 @@
-import { Flame, Lightbulb, RotateCcw, Wrench } from 'lucide-react';
+import { ArrowRight, Flame, Lightbulb, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import {
@@ -10,13 +10,16 @@ import {
   EXHAUST_OPTIONS,
   getUpgradeCost,
   NEON_OPTIONS,
+  PAINT_FINISH_OPTIONS,
   PAINT_PALETTE,
   RIM_OPTIONS,
   SPOILER_OPTIONS,
   UPGRADE_CATEGORIES,
 } from '../data/cars';
+import { ShowroomViewMode } from '../engine/carRenderer';
 import { CarCustomization, CarUpgrades, PlayerSaveData } from '../types/game';
 import { CarPreviewCanvas } from './CarPreviewCanvas';
+import { UpgradePartIllustration } from './UpgradePartIllustration';
 
 interface GarageViewProps {
   save: PlayerSaveData;
@@ -27,9 +30,18 @@ interface GarageViewProps {
 
 type CustomSection = 'paint' | 'rims' | 'spoiler' | 'bodykit' | 'bumper' | 'neon' | 'tint' | 'decal' | 'exhaust';
 
+const VIEW_MODES: { id: ShowroomViewMode; label: string }[] = [
+  { id: 'side', label: 'Side' },
+  { id: 'turntable', label: '360°' },
+  { id: 'front', label: 'Front' },
+  { id: 'rear', label: 'Rear' },
+];
+
 export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomization }: GarageViewProps) {
   const [modeTab, setModeTab] = useState<'upgrades' | 'visuals'>('upgrades');
+  const [selectedPartKey, setSelectedPartKey] = useState<keyof CarUpgrades>('engine');
   const [customSection, setCustomSection] = useState<CustomSection>('paint');
+  const [viewMode, setViewMode] = useState<ShowroomViewMode>('side');
   const [headlightsOn, setHeadlightsOn] = useState(true);
   const [revving, setRevving] = useState(false);
   const [previewCustom, setPreviewCustom] = useState<CarCustomization | null>(null);
@@ -39,6 +51,16 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
   const ownedState = save.ownedCars[activeCar.id];
   const currentCustom = previewCustom ?? ownedState.customization;
   const stats = computeEffectiveStats(activeCar, ownedState.upgrades);
+
+  const inspectedPart = UPGRADE_CATEGORIES.find((u) => u.key === selectedPartKey) || UPGRADE_CATEGORIES[0];
+  const inspectedLvl = ownedState.upgrades[inspectedPart.key];
+  const inspectedIsMax = inspectedLvl >= 5;
+  const inspectedCost = inspectedIsMax ? 0 : getUpgradeCost(inspectedPart.baseCost, inspectedLvl, activeCar.price);
+  const inspectedCanAfford = save.cash >= inspectedCost;
+  const nextUpgrades: CarUpgrades = inspectedIsMax
+    ? ownedState.upgrades
+    : { ...ownedState.upgrades, [inspectedPart.key]: inspectedLvl + 1 };
+  const projectedStats = computeEffectiveStats(activeCar, nextUpgrades);
 
   const triggerRev = () => {
     setRevving(true);
@@ -57,8 +79,13 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
     let cost = 0;
     let unlockKey: string | undefined;
 
-    if (next.paintColor !== saved.paintColor || next.paintFinish !== saved.paintFinish) {
-      cost += 350;
+    if (
+      next.paintColor !== saved.paintColor ||
+      next.paintFinish !== saved.paintFinish ||
+      next.secondaryColor !== saved.secondaryColor
+    ) {
+      const fin = PAINT_FINISH_OPTIONS.find((f) => f.id === next.paintFinish);
+      cost += fin ? fin.price : 350;
     }
     if (next.rimStyle !== saved.rimStyle) {
       const opt = RIM_OPTIONS.find((r) => r.id === next.rimStyle);
@@ -125,17 +152,35 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
     return { cost, unlockKey };
   };
 
-  const hasUnsavedPreview = previewCustom !== null && JSON.stringify(previewCustom) !== JSON.stringify(ownedState.customization);
+  const hasUnsavedPreview =
+    previewCustom !== null && JSON.stringify(previewCustom) !== JSON.stringify(ownedState.customization);
   const previewDiff = previewCustom ? getCustomDiffPrice(previewCustom) : { cost: 0 };
 
-  const statRows: { label: string; value: number; base: number }[] = [
-    { label: 'Max Speed', value: stats.maxSpeed, base: activeCar.baseStats.maxSpeed },
-    { label: 'Acceleration', value: stats.acceleration, base: activeCar.baseStats.acceleration },
-    { label: 'Handling', value: stats.handling, base: activeCar.baseStats.handling },
-    { label: 'Braking', value: stats.braking, base: activeCar.baseStats.braking },
-    { label: 'Nitro Capacity', value: stats.nitroCapacity, base: activeCar.baseStats.nitroCapacity },
-    { label: 'Durability', value: stats.durability, base: activeCar.baseStats.durability },
+  const statRows: { label: string; value: number; projected: number; base: number }[] = [
+    { label: 'Max Speed', value: stats.maxSpeed, projected: projectedStats.maxSpeed, base: activeCar.baseStats.maxSpeed },
+    {
+      label: 'Acceleration',
+      value: stats.acceleration,
+      projected: projectedStats.acceleration,
+      base: activeCar.baseStats.acceleration,
+    },
+    { label: 'Handling', value: stats.handling, projected: projectedStats.handling, base: activeCar.baseStats.handling },
+    { label: 'Braking', value: stats.braking, projected: projectedStats.braking, base: activeCar.baseStats.braking },
+    {
+      label: 'Nitro Capacity',
+      value: stats.nitroCapacity,
+      projected: projectedStats.nitroCapacity,
+      base: activeCar.baseStats.nitroCapacity,
+    },
+    {
+      label: 'Durability',
+      value: stats.durability,
+      projected: projectedStats.durability,
+      base: activeCar.baseStats.durability,
+    },
   ];
+
+  const changedStatRows = statRows.filter((row) => row.projected > row.value);
 
   return (
     <div className="space-y-6">
@@ -143,7 +188,9 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl font-extrabold text-white tracking-wide">Tuning Garage</h1>
-          <p className="text-xs text-slate-400">Drag on the turntable to inspect your vehicle · Preview body mods before buying</p>
+          <p className="text-xs text-slate-300">
+            Select mechanical parts to inspect performance gains · Switch angles to verify body & wheel mods
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {ownedIds.map((id) => {
@@ -158,7 +205,7 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                 className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-amber-500 text-black border-amber-400'
-                    : 'bg-[#10141D]/72 backdrop-blur-md text-slate-200 border-white/12 hover:border-white/28'
+                    : 'bg-[#10141D]/76 backdrop-blur-md text-slate-200 border-white/12 hover:border-white/28'
                 }`}
               >
                 {c.brand} {c.name}
@@ -172,34 +219,37 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 5 Cols: Interactive Vehicle Preview + Live Specs */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="relative rounded-2xl overflow-hidden border border-white/12 bg-[#10131B]/75 backdrop-blur-xl h-[340px]">
+          <div className="relative rounded-2xl overflow-hidden border border-white/14 bg-[#10131B]/78 backdrop-blur-xl h-[340px]">
             <img
               src="/src/assets/images/garage_bay_backdrop_1797698957518.jpg"
               alt="Underground tuning garage bay"
               referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-50"
+              className="absolute inset-0 w-full h-full object-cover opacity-55"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0D11] via-transparent to-[#0B0D11]/55" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0D11] via-transparent to-[#0B0D11]/60" />
 
             <div className="relative z-10 w-full h-full">
               <CarPreviewCanvas
                 car={activeCar}
                 customization={currentCustom}
+                viewMode={viewMode}
                 headlightsOn={headlightsOn}
                 revving={revving}
-                scale={2.5}
+                scale={viewMode === 'side' ? 2.55 : viewMode === 'turntable' ? 2.45 : 2.75}
               />
             </div>
 
             {/* Overlay Header & Controls */}
-            <div className="absolute top-3 left-4 right-4 z-20 flex items-center justify-between">
+            <div className="absolute top-3 left-4 right-4 z-20 flex items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] text-amber-400 font-medium">{activeCar.category}</div>
+                <div className="text-[11px] text-amber-400 font-medium">
+                  {activeCar.category} · {activeCar.rarity}
+                </div>
                 <div className="font-display text-2xl font-bold text-white leading-tight">
                   {activeCar.brand} {activeCar.name}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -225,6 +275,25 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                 </button>
               </div>
             </div>
+
+            {/* Bottom Angle Switcher */}
+            <div className="absolute bottom-3 left-4 z-20 flex items-center gap-1 bg-[#0B0D11]/82 backdrop-blur-md p-1 rounded-lg border border-white/12">
+              {VIEW_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setViewMode(m.id);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                    viewMode === m.id ? 'bg-amber-500 text-black' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Preview Purchase Bar */}
@@ -232,7 +301,7 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
             <div className="p-4 rounded-xl bg-[#191F2B] border border-amber-500/60 flex items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-semibold text-white">Previewing Custom Parts</div>
-                <div className="text-xs text-slate-400 font-mono-tabular">
+                <div className="text-xs text-slate-300 font-mono-tabular">
                   {previewDiff.cost > 0 ? `Install Cost: $${previewDiff.cost.toLocaleString()}` : 'Already Owned · Free Install'}
                 </div>
               </div>
@@ -268,14 +337,21 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
             </div>
           )}
 
-          {/* Live Vehicle Telemetry Stats */}
-          <div className="bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 rounded-2xl p-5 space-y-3">
-            <h2 className="font-display text-xl font-bold text-white">Performance Telemetry</h2>
+          {/* Live Vehicle Telemetry Stats (highlights projected gains from selected part!) */}
+          <div className="bg-[#0F131C]/78 backdrop-blur-xl border border-white/12 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-xl font-bold text-white">Performance Telemetry</h2>
+              {modeTab === 'upgrades' && !inspectedIsMax && (
+                <span className="text-[11px] text-sky-400 font-medium">Previewing {inspectedPart.label}</span>
+              )}
+            </div>
             <div className="space-y-2.5">
               {statRows.map((row) => {
                 const bonus = row.value - row.base;
-                const pct = Math.min(100, (row.value / 115) * 100);
+                const nextGain = modeTab === 'upgrades' && !inspectedIsMax ? row.projected - row.value : 0;
                 const basePct = Math.min(100, (row.base / 115) * 100);
+                const curPct = Math.min(100, (row.value / 115) * 100);
+                const projPct = Math.min(100, (row.projected / 115) * 100);
                 return (
                   <div key={row.label} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
@@ -283,14 +359,21 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                       <span className="font-mono-tabular font-bold text-white">
                         {row.value}
                         {bonus > 0 && <span className="text-emerald-400 ml-1.5">(+{bonus})</span>}
+                        {nextGain > 0 && <span className="text-sky-400 ml-1.5">→ {row.projected}</span>}
                       </span>
                     </div>
                     <div className="h-2 bg-white/8 rounded-full overflow-hidden relative">
-                      <div className="absolute inset-y-0 left-0 bg-amber-500/80 rounded-full" style={{ width: `${basePct}%` }} />
+                      <div className="absolute inset-y-0 left-0 bg-amber-500/85 rounded-full" style={{ width: `${basePct}%` }} />
                       {bonus > 0 && (
                         <div
-                          className="absolute inset-y-0 bg-emerald-400 rounded-r-full"
-                          style={{ left: `${basePct}%`, width: `${pct - basePct}%` }}
+                          className="absolute inset-y-0 bg-emerald-400"
+                          style={{ left: `${basePct}%`, width: `${curPct - basePct}%` }}
+                        />
+                      )}
+                      {nextGain > 0 && (
+                        <div
+                          className="absolute inset-y-0 bg-sky-400 rounded-r-full"
+                          style={{ left: `${curPct}%`, width: `${projPct - curPct}%` }}
                         />
                       )}
                     </div>
@@ -301,8 +384,8 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
           </div>
         </div>
 
-        {/* Right 7 Cols: Upgrades & Visual Customisation */}
-        <div className="lg:col-span-7 bg-[#0F131C]/74 backdrop-blur-xl border border-white/12 rounded-2xl p-5 sm:p-6 space-y-5">
+        {/* Right 7 Cols: Visual Upgrade Parts & Exterior Customisation */}
+        <div className="lg:col-span-7 bg-[#0F131C]/78 backdrop-blur-xl border border-white/12 rounded-2xl p-5 sm:p-6 space-y-5">
           {/* Segmented Switch */}
           <div className="flex items-center gap-1 p-1 bg-[#0B0D11] rounded-lg border border-white/10 w-fit">
             <button
@@ -315,7 +398,7 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                 modeTab === 'upgrades' ? 'bg-amber-500 text-black' : 'text-slate-400 hover:text-white'
               }`}
             >
-              Performance Upgrades
+              Mechanical Parts
             </button>
             <button
               type="button"
@@ -327,60 +410,139 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                 modeTab === 'visuals' ? 'bg-amber-500 text-black' : 'text-slate-400 hover:text-white'
               }`}
             >
-              Visual Customisation
+              Exterior Styling
             </button>
           </div>
 
           {modeTab === 'upgrades' ? (
-            <div className="grid grid-cols-1 gap-3">
-              {UPGRADE_CATEGORIES.map((upg) => {
-                const lvl = ownedState.upgrades[upg.key];
-                const isMax = lvl >= 5;
-                const cost = isMax ? 0 : getUpgradeCost(upg.baseCost, lvl, activeCar.price);
-                const canAfford = save.cash >= cost;
+            <div className="space-y-5">
+              {/* Visual Part Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {UPGRADE_CATEGORIES.map((upg) => {
+                  const lvl = ownedState.upgrades[upg.key];
+                  const isMax = lvl >= 5;
+                  const cost = isMax ? 0 : getUpgradeCost(upg.baseCost, lvl, activeCar.price);
+                  const selected = upg.key === selectedPartKey;
 
-                return (
-                  <div
-                    key={upg.key}
-                    className="p-4 rounded-lg bg-[#0E1118] border border-white/8 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1 flex-1">
-                      <div className="flex items-center gap-3">
-                        <Wrench className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        <span className="font-display text-lg font-bold text-white">{upg.label}</span>
-                        <span className="text-xs font-mono-tabular text-amber-400">Stage {lvl}/5</span>
+                  return (
+                    <button
+                      key={upg.key}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        setSelectedPartKey(upg.key);
+                      }}
+                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3.5 ${
+                        selected
+                          ? 'bg-[#171F2E]/95 border-amber-500 shadow-[0_0_20px_rgba(245,158,11,0.16)]'
+                          : 'bg-[#0B0E15]/85 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="rounded-lg bg-[#090B10] border border-white/10 p-1.5 shrink-0">
+                        <UpgradePartIllustration partKey={upg.key} stage={lvl} size="sm" />
                       </div>
-                      <p className="text-xs text-slate-400">{upg.description}</p>
-                      <div className="flex items-center gap-3 pt-1">
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-lg font-bold text-white truncate">{upg.label}</span>
+                          <span className="text-[11px] font-mono-tabular font-semibold text-amber-400 shrink-0">
+                            {lvl}/5
+                          </span>
+                        </div>
+
                         <div className="flex items-center gap-1">
                           {[1, 2, 3, 4, 5].map((step) => (
                             <span
                               key={step}
-                              className={`w-6 h-1.5 rounded-sm ${step <= lvl ? 'bg-amber-500' : 'bg-white/10'}`}
+                              className={`h-1.5 flex-1 rounded-sm ${step <= lvl ? 'bg-amber-500' : 'bg-white/10'}`}
                             />
                           ))}
                         </div>
-                        <span className="text-[11px] text-emerald-400">{upg.effectText}</span>
-                      </div>
-                    </div>
 
-                    <button
-                      type="button"
-                      disabled={isMax || !canAfford}
-                      onClick={() => onBuyUpgrade(activeCar.id, upg.key, cost)}
-                      className={`px-4 py-2.5 rounded-lg text-xs font-bold font-mono-tabular whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        isMax
-                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 cursor-default'
-                          : canAfford
-                            ? 'bg-amber-500 hover:bg-amber-400 text-black'
-                            : 'bg-white/5 text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      {isMax ? 'MAXED' : `Upgrade $${cost.toLocaleString()}`}
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-emerald-400 truncate">{upg.effectText}</span>
+                          <span className="font-mono-tabular font-bold text-slate-200 shrink-0 ml-2">
+                            {isMax ? 'MAXED' : `$${cost.toLocaleString()}`}
+                          </span>
+                        </div>
+                      </div>
                     </button>
+                  );
+                })}
+              </div>
+
+              {/* Selected Part Detailed Showcase & Upgrade Purchase Card */}
+              <div className="p-5 rounded-xl bg-[#0B0E15] border border-amber-500/35 space-y-4">
+                <div className="flex flex-col sm:flex-row items-center gap-5">
+                  <div className="rounded-xl bg-[#111622] border border-white/12 p-3 shrink-0 flex items-center justify-center">
+                    <UpgradePartIllustration
+                      partKey={inspectedPart.key}
+                      stage={inspectedIsMax ? 5 : inspectedLvl + 1}
+                      size="lg"
+                    />
                   </div>
-                );
-              })}
+
+                  <div className="flex-1 space-y-2 text-center sm:text-left">
+                    <div className="text-xs font-mono-tabular text-amber-400 font-semibold">
+                      Stage {inspectedLvl} / 5 {!inspectedIsMax && `→ Stage ${inspectedLvl + 1}`}
+                    </div>
+                    <h3 className="font-display text-2xl font-extrabold text-white">{inspectedPart.label}</h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">{inspectedPart.description}</p>
+
+                    {!inspectedIsMax && changedStatRows.length > 0 && (
+                      <div className="pt-2 flex flex-wrap justify-center sm:justify-start gap-3">
+                        {changedStatRows.map((row) => (
+                          <div
+                            key={row.label}
+                            className="px-3 py-1.5 rounded-lg bg-[#141A26] border border-white/10 text-xs font-mono-tabular inline-flex items-center gap-1.5"
+                          >
+                            <span className="text-slate-300">{row.label}:</span>
+                            <span className="text-white font-bold">{row.value}</span>
+                            <ArrowRight className="w-3 h-3 text-sky-400" />
+                            <span className="text-emerald-400 font-bold">{row.projected}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/10">
+                  <div className="flex items-center gap-1.5 flex-1">
+                    {[1, 2, 3, 4, 5].map((step) => (
+                      <div
+                        key={step}
+                        className={`h-2 flex-1 rounded-sm transition-colors ${
+                          step <= inspectedLvl
+                            ? 'bg-amber-500'
+                            : step === inspectedLvl + 1
+                              ? 'bg-sky-400/50'
+                              : 'bg-white/10'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={inspectedIsMax || !inspectedCanAfford}
+                    onClick={() => onBuyUpgrade(activeCar.id, inspectedPart.key, inspectedCost)}
+                    className={`px-6 py-3 rounded-lg text-xs font-bold font-mono-tabular whitespace-nowrap cursor-pointer transition-colors ${
+                      inspectedIsMax
+                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 cursor-default'
+                        : inspectedCanAfford
+                          ? 'bg-amber-500 hover:bg-amber-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.25)]'
+                          : 'bg-white/5 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {inspectedIsMax
+                      ? 'Stage 5 Maxed'
+                      : !inspectedCanAfford
+                        ? `Need $${inspectedCost.toLocaleString()}`
+                        : `Install Stage ${inspectedLvl + 1} — $${inspectedCost.toLocaleString()}`}
+                  </button>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="space-y-5">
@@ -421,29 +583,30 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
               {customSection === 'paint' && (
                 <div className="space-y-4">
                   <div>
-                    <div className="text-xs text-slate-400 mb-2">Finish Type</div>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(['metallic', 'matte', 'pearl'] as const).map((fin) => (
+                    <div className="text-xs text-slate-400 mb-2">Finish Style</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {PAINT_FINISH_OPTIONS.map((fin) => (
                         <button
-                          key={fin}
+                          key={fin.id}
                           type="button"
                           onClick={() => {
                             soundEngine.playUiClick();
-                            setPreviewCustom({ ...currentCustom, paintFinish: fin });
+                            setPreviewCustom({ ...currentCustom, paintFinish: fin.id });
                           }}
-                          className={`py-2 rounded-lg text-xs font-semibold capitalize border cursor-pointer ${
-                            currentCustom.paintFinish === fin
+                          className={`px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer flex items-center justify-between ${
+                            currentCustom.paintFinish === fin.id
                               ? 'bg-[#1D2432] border-amber-500 text-white'
-                              : 'bg-[#0E1118] border-white/10 text-slate-400'
+                              : 'bg-[#0E1118] border-white/10 text-slate-300 hover:border-white/25'
                           }`}
                         >
-                          {fin}
+                          <span className="truncate">{fin.label}</span>
+                          <span className="font-mono-tabular text-[11px] text-amber-400 ml-1.5">${fin.price}</span>
                         </button>
                       ))}
                     </div>
                   </div>
                   <div>
-                    <div className="text-xs text-slate-400 mb-2">Color Swatches ($350 Respray)</div>
+                    <div className="text-xs text-slate-400 mb-2">Primary Paint Swatches</div>
                     <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
                       {PAINT_PALETTE.map((swatch) => (
                         <button
@@ -465,6 +628,28 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                           />
                           <span className="text-xs truncate">{swatch.name}</span>
                         </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-slate-400 mb-2">Secondary Split / Gradient Trim</div>
+                    <div className="flex flex-wrap gap-2">
+                      {['#18181B', '#F59E0B', '#38BDF8', '#E11D48', '#7C3AED', '#F8FAFC', '#10B981'].map((sc) => (
+                        <button
+                          key={sc}
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playUiClick();
+                            setPreviewCustom({ ...currentCustom, secondaryColor: sc });
+                          }}
+                          className={`w-8 h-8 rounded-full border-2 cursor-pointer ${
+                            (currentCustom.secondaryColor || '#18181B') === sc
+                              ? 'border-amber-500 scale-110'
+                              : 'border-white/20'
+                          }`}
+                          style={{ backgroundColor: sc }}
+                          aria-label={`Secondary color ${sc}`}
+                        />
                       ))}
                     </div>
                   </div>
@@ -666,8 +851,11 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                             : 'bg-[#0E1118] border-white/10 text-slate-300'
                         }`}
                       >
-                        <span className="text-xs font-semibold">{opt.label}</span>
-                        <span className="text-xs font-mono-tabular text-amber-400">
+                        <span className="text-xs font-semibold truncate">
+                          {opt.label}
+                          {opt.exclusive && <span className="text-amber-400 ml-1.5 text-[10px]">Exclusive</span>}
+                        </span>
+                        <span className="text-xs font-mono-tabular text-amber-400 ml-2 shrink-0">
                           {opt.price === 0 ? 'None' : `$${opt.price}`}
                         </span>
                       </button>
@@ -676,7 +864,7 @@ export function GarageView({ save, onSelectCar, onBuyUpgrade, onApplyCustomizati
                   <div>
                     <div className="text-xs text-slate-400 mb-2">Livery Accent Color</div>
                     <div className="flex gap-2">
-                      {['#FFFFFF', '#F59E0B', '#EF4444', '#38BDF8', '#18181B'].map((dc) => (
+                      {['#FFFFFF', '#F59E0B', '#EF4444', '#38BDF8', '#10B981', '#18181B'].map((dc) => (
                         <button
                           key={dc}
                           type="button"

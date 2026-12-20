@@ -7,14 +7,38 @@ export type VehicleCategory =
   | 'Modified'
   | 'Legendary';
 
+export type VehicleRarity = 'Common' | 'Uncommon' | 'Rare' | 'Epic' | 'Exotic' | 'Legendary';
+
 export type EngineSoundProfile = 'I4_TURBO' | 'ROTARY' | 'V8_MUSCLE' | 'V10_EXOTIC' | 'HYPER_TT';
 
 export type RimStyle = 'five_spoke' | 'deep_mesh' | 'carbon_aero' | 'gold_forged' | 'turbofan';
 export type SpoilerStyle = 'none' | 'street_lip' | 'gt_wing' | 'drag_ducktail';
 export type BodyKitStyle = 'stock' | 'street_aero' | 'widebody' | 'gt_endurance';
 export type BumperStyle = 'stock' | 'splitter' | 'canards';
-export type DecalStyle = 'none' | 'twin_stripes' | 'side_slash' | 'number_plate' | 'carbon_hood';
+export type PaintFinishStyle = 'metallic' | 'matte' | 'pearl' | 'carbon' | 'gradient' | 'two_tone';
+export type DecalStyle =
+  | 'none'
+  | 'twin_stripes'
+  | 'side_slash'
+  | 'number_plate'
+  | 'carbon_hood'
+  | 'flames'
+  | 'geometric'
+  | 'camo'
+  | 'kanji_drift'
+  | 'apex_gt';
 export type ExhaustStyle = 'single' | 'dual_chrome' | 'quad_titanium' | 'center_twin';
+export type CarBodyStyle =
+  | 'hot_hatch'
+  | 'euro_hatch'
+  | 'drift_coupe'
+  | 'rotary_fd'
+  | 'muscle_fastback'
+  | 'muscle_sedan'
+  | 'time_attack'
+  | 'awd_supercar'
+  | 'mid_exotic'
+  | 'hyper_proto';
 
 export interface CarStats {
   maxSpeed: number; // 0-100 scale (maps to px/s & km/h)
@@ -37,7 +61,8 @@ export interface CarUpgrades {
 
 export interface CarCustomization {
   paintColor: string;
-  paintFinish: 'metallic' | 'matte' | 'pearl';
+  secondaryColor?: string;
+  paintFinish: PaintFinishStyle;
   rimStyle: RimStyle;
   rimColor: string;
   spoiler: SpoilerStyle;
@@ -51,6 +76,7 @@ export interface CarCustomization {
 }
 
 export interface CarChassisVisual {
+  bodyStyle: CarBodyStyle;
   length: number; // ~76-88
   width: number; // ~36-44
   hoodRatio: number; // 0.28-0.38
@@ -66,6 +92,7 @@ export interface CarDefinition {
   name: string;
   brand: string;
   category: VehicleCategory;
+  rarity: VehicleRarity;
   price: number;
   unlockRep: number;
   description: string;
@@ -168,14 +195,19 @@ export interface RivalDefinition {
   carId: string;
   carColor: string;
   carNeon: string | null;
+  carCustom?: Partial<CarCustomization>;
   style: RivalStyle;
+  drivingTraits: string;
+  record: string;
+  difficultyStars: number;
   difficulty: number; // 0.78 to 1.04
   unlockRep: number;
   rewardCash: number;
   rewardRep: number;
   bio: string;
+  history: string;
   quote: string;
-  portraitUrl?: string;
+  portraitUrl: string;
 }
 
 export interface CareerEvent {
@@ -230,6 +262,80 @@ export interface PlayerStats {
   totalCashEarned: number;
 }
 
+export type DriverRarity = 'Starter' | 'Street' | 'Pro' | 'Elite' | 'Legendary';
+
+export type DriverOutfitStyle =
+  | 'street_bomber'
+  | 'pro_race_suit'
+  | 'hoodie_tech'
+  | 'leather_moto'
+  | 'cyber_carbon';
+
+export type DriverPantsStyle = 'cargo_street' | 'slim_denim' | 'race_trousers' | 'track_joggers';
+export type DriverShoeStyle = 'street_sneakers' | 'high_tops' | 'racing_boots' | 'carbon_kicks';
+export type DriverHairStyle = 'undercut' | 'spiky' | 'slick_back' | 'ponytail' | 'long_flow' | 'buzz';
+export type DriverHeadgearStyle = 'none' | 'street_cap' | 'knit_beanie' | 'visor_helmet';
+export type DriverEyewearStyle = 'none' | 'aviators' | 'sport_shades' | 'tech_goggles';
+export type DriverJewelryStyle = 'none' | 'gold_watch' | 'chrono_watch' | 'gold_chain' | 'watch_and_chain';
+export type DriverAccessoryStyle =
+  | 'none'
+  | 'aviators'
+  | 'visor_helmet'
+  | 'racing_gloves'
+  | 'street_cap'
+  | 'tech_goggles';
+
+export interface DriverPhysique {
+  shoulderScale: number; // 0.9 to 1.15
+  heightScale: number; // 0.95 to 1.05
+  jawShape: 'sharp' | 'oval' | 'square';
+  facialHair?: 'none' | 'stubble' | 'goatee';
+  scar?: boolean;
+  stance: 'focused' | 'relaxed' | 'aggressive' | 'poised';
+}
+
+export interface DriverPerks {
+  speedBonusPct: number;
+  accelBonusPct: number;
+  handlingBonusPct: number;
+  brakingBonusPct: number;
+  driftBonusPct: number;
+  nitroRechargePct: number;
+  nitroDurationPct: number;
+}
+
+export interface DriverCustomization {
+  outfitId: DriverOutfitStyle;
+  outfitColor: string;
+  pantsId: DriverPantsStyle;
+  pantsColor: string;
+  shoeId: DriverShoeStyle;
+  shoeColor: string;
+  hairId: DriverHairStyle;
+  hairColor: string;
+  skinTone: string;
+  headgearId: DriverHeadgearStyle;
+  eyewearId: DriverEyewearStyle;
+  jewelryId: DriverJewelryStyle;
+  glovesOn: boolean;
+  accessoryId?: DriverAccessoryStyle;
+}
+
+export interface DriverBuild {
+  id: string;
+  name: string;
+  title: string;
+  rarity: DriverRarity;
+  unlockRep: number;
+  price: number;
+  specialty: string;
+  personality: string;
+  bio: string;
+  physique: DriverPhysique;
+  perks: DriverPerks;
+  defaultCosmetics: DriverCustomization;
+}
+
 export interface PlayerSaveData {
   cash: number;
   reputation: number;
@@ -237,6 +343,9 @@ export interface PlayerSaveData {
   level: number;
   activeCarId: string;
   ownedCars: Record<string, OwnedCarState>;
+  activeDriverId: string;
+  unlockedDrivers: string[];
+  driverCustomization: DriverCustomization;
   defeatedRivals: string[];
   completedCareerEvents: string[];
   wonChampionships: string[];

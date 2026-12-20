@@ -7,6 +7,7 @@ import {
   CarUpgrades,
   DecalStyle,
   ExhaustStyle,
+  PaintFinishStyle,
   RimStyle,
   SpoilerStyle,
 } from '../types/game';
@@ -17,9 +18,10 @@ export const CARS: CarDefinition[] = [
     name: 'Civic RS',
     brand: 'Kuroda',
     category: 'Beginner Street',
+    rarity: 'Common',
     price: 0,
     unlockRep: 0,
-    description: 'Nimble front-wheel street hatchback built for tight city corners and reliable entry-level tuning.',
+    description: 'Nimble front-wheel JDM street hatchback built for tight city corners and responsive entry-level tuning.',
     engineProfile: 'I4_TURBO',
     defaultPaint: '#E11D48',
     baseStats: {
@@ -31,12 +33,13 @@ export const CARS: CarDefinition[] = [
       durability: 68,
     },
     chassis: {
-      length: 74,
+      bodyStyle: 'hot_hatch',
+      length: 73,
       width: 35,
-      hoodRatio: 0.28,
+      hoodRatio: 0.27,
       cabinOffset: -2,
       noseTaper: 0.16,
-      tailTaper: 0.06,
+      tailTaper: 0.05,
       headlightStyle: 'hatch',
       ventStyle: 'none',
     },
@@ -46,9 +49,10 @@ export const CARS: CarDefinition[] = [
     name: 'Hatch GT',
     brand: 'Veloce',
     category: 'Beginner Street',
+    rarity: 'Common',
     price: 6500,
     unlockRep: 150,
-    description: 'European hot hatch with crisp turn-in response and punchy mid-range turbo boost.',
+    description: 'European hot hatch with crisp turn-in response, twin bumper ducts, and punchy mid-range turbo boost.',
     engineProfile: 'I4_TURBO',
     defaultPaint: '#2563EB',
     baseStats: {
@@ -60,12 +64,13 @@ export const CARS: CarDefinition[] = [
       durability: 65,
     },
     chassis: {
+      bodyStyle: 'euro_hatch',
       length: 75,
       width: 36,
-      hoodRatio: 0.3,
+      hoodRatio: 0.29,
       cabinOffset: -3,
-      noseTaper: 0.18,
-      tailTaper: 0.07,
+      noseTaper: 0.19,
+      tailTaper: 0.08,
       headlightStyle: 'hatch',
       ventStyle: 'twin_vents',
     },
@@ -75,9 +80,10 @@ export const CARS: CarDefinition[] = [
     name: 'Silvia S15',
     brand: 'Aether',
     category: 'Sports',
+    rarity: 'Uncommon',
     price: 14500,
     unlockRep: 400,
-    description: 'Balanced rear-wheel drift coupe engineered for long sideways slides and clean apex exits.',
+    description: 'Balanced rear-wheel drift coupe engineered for long sideways slides and clean touge apex exits.',
     engineProfile: 'I4_TURBO',
     defaultPaint: '#F59E0B',
     baseStats: {
@@ -89,11 +95,12 @@ export const CARS: CarDefinition[] = [
       durability: 64,
     },
     chassis: {
+      bodyStyle: 'drift_coupe',
       length: 80,
       width: 37,
       hoodRatio: 0.34,
       cabinOffset: -5,
-      noseTaper: 0.22,
+      noseTaper: 0.23,
       tailTaper: 0.14,
       headlightStyle: 'coupe',
       ventStyle: 'twin_vents',
@@ -104,9 +111,10 @@ export const CARS: CarDefinition[] = [
     name: 'RX-Apex',
     brand: 'Nihon',
     category: 'Sports',
+    rarity: 'Rare',
     price: 21000,
     unlockRep: 750,
-    description: 'Featherweight twin-rotor icon screaming to 9,000 RPM with razor-sharp mountain switchback agility.',
+    description: 'Featherweight twin-rotor icon screaming to 9,000 RPM with sculpted double-bubble roof and switchback agility.',
     engineProfile: 'ROTARY',
     defaultPaint: '#10B981',
     baseStats: {
@@ -118,12 +126,13 @@ export const CARS: CarDefinition[] = [
       durability: 58,
     },
     chassis: {
+      bodyStyle: 'rotary_fd',
       length: 79,
       width: 38,
       hoodRatio: 0.35,
       cabinOffset: -6,
-      noseTaper: 0.25,
-      tailTaper: 0.15,
+      noseTaper: 0.26,
+      tailTaper: 0.16,
       headlightStyle: 'coupe',
       ventStyle: 'naca',
     },
@@ -133,9 +142,10 @@ export const CARS: CarDefinition[] = [
     name: 'Mustang V8',
     brand: 'Ironclad',
     category: 'Muscle',
+    rarity: 'Rare',
     price: 26500,
     unlockRep: 1100,
-    description: 'Supercharged V8 brute built for straight-line highway dominance and heavy fender-to-fender battles.',
+    description: 'Supercharged V8 fastback brute with shaker hood scoop built for highway pulls and heavy duels.',
     engineProfile: 'V8_MUSCLE',
     defaultPaint: '#DC2626',
     baseStats: {
@@ -147,11 +157,12 @@ export const CARS: CarDefinition[] = [
       durability: 88,
     },
     chassis: {
+      bodyStyle: 'muscle_fastback',
       length: 84,
       width: 40,
       hoodRatio: 0.37,
       cabinOffset: -7,
-      noseTaper: 0.12,
+      noseTaper: 0.11,
       tailTaper: 0.08,
       headlightStyle: 'muscle',
       ventStyle: 'hood_scoop',
@@ -162,9 +173,10 @@ export const CARS: CarDefinition[] = [
     name: 'Charger RT',
     brand: 'Dominion',
     category: 'Muscle',
+    rarity: 'Epic',
     price: 34000,
     unlockRep: 1600,
-    description: 'Armored street brawler with monstrous low-end torque and unmatched collision durability.',
+    description: 'Armored matte-black street brawler with monstrous torque, full-width rear lightbar, and unmatched durability.',
     engineProfile: 'V8_MUSCLE',
     defaultPaint: '#1F2937',
     baseStats: {
@@ -176,12 +188,13 @@ export const CARS: CarDefinition[] = [
       durability: 94,
     },
     chassis: {
+      bodyStyle: 'muscle_sedan',
       length: 86,
       width: 41,
       hoodRatio: 0.36,
       cabinOffset: -6,
-      noseTaper: 0.1,
-      tailTaper: 0.06,
+      noseTaper: 0.09,
+      tailTaper: 0.05,
       headlightStyle: 'muscle',
       ventStyle: 'hood_scoop',
     },
@@ -191,9 +204,10 @@ export const CARS: CarDefinition[] = [
     name: 'Supra MK-X',
     brand: 'Phantom',
     category: 'Modified',
+    rarity: 'Epic',
     price: 46000,
     unlockRep: 2200,
-    description: 'Full underground time-attack build with oversized twin turbos and high-downforce widebody aero.',
+    description: 'Full underground time-attack build with oversized twin turbos, Japanese drift livery, and widebody aero.',
     engineProfile: 'I4_TURBO',
     defaultPaint: '#F97316',
     baseStats: {
@@ -205,6 +219,7 @@ export const CARS: CarDefinition[] = [
       durability: 74,
     },
     chassis: {
+      bodyStyle: 'time_attack',
       length: 82,
       width: 40,
       hoodRatio: 0.35,
@@ -220,9 +235,10 @@ export const CARS: CarDefinition[] = [
     name: 'GT-R Spec-V',
     brand: 'Valhalla',
     category: 'Supercar',
+    rarity: 'Exotic',
     price: 68000,
     unlockRep: 3000,
-    description: 'All-wheel-drive launch rocket combining supercar top speed with relentless cornering traction.',
+    description: 'All-wheel-drive launch rocket combining twin-turbo acceleration, afterburner tails, and relentless traction.',
     engineProfile: 'V10_EXOTIC',
     defaultPaint: '#E5E7EB',
     baseStats: {
@@ -234,12 +250,13 @@ export const CARS: CarDefinition[] = [
       durability: 78,
     },
     chassis: {
+      bodyStyle: 'awd_supercar',
       length: 83,
       width: 41,
       hoodRatio: 0.33,
       cabinOffset: -4,
-      noseTaper: 0.22,
-      tailTaper: 0.12,
+      noseTaper: 0.21,
+      tailTaper: 0.11,
       headlightStyle: 'wedge',
       ventStyle: 'naca',
     },
@@ -249,9 +266,10 @@ export const CARS: CarDefinition[] = [
     name: 'Huracan EVO',
     brand: 'Sovereign',
     category: 'Exotic',
+    rarity: 'Exotic',
     price: 96000,
     unlockRep: 4200,
-    description: 'Mid-engine V10 razor sculpted for pure aerodynamic velocity and hair-trigger steering precision.',
+    description: 'Mid-engine V10 wedge sculpted with rear glass engine louvers, Y-LED blades, and razor-sharp steering.',
     engineProfile: 'V10_EXOTIC',
     defaultPaint: '#EAB308',
     baseStats: {
@@ -263,12 +281,13 @@ export const CARS: CarDefinition[] = [
       durability: 68,
     },
     chassis: {
+      bodyStyle: 'mid_exotic',
       length: 84,
       width: 42,
-      hoodRatio: 0.29,
-      cabinOffset: 3,
-      noseTaper: 0.32,
-      tailTaper: 0.14,
+      hoodRatio: 0.27,
+      cabinOffset: 4,
+      noseTaper: 0.33,
+      tailTaper: 0.15,
       headlightStyle: 'wedge',
       ventStyle: 'naca',
     },
@@ -278,9 +297,10 @@ export const CARS: CarDefinition[] = [
     name: 'Apex Hyper-1',
     brand: 'Crown',
     category: 'Legendary',
+    rarity: 'Legendary',
     price: 150000,
     unlockRep: 6000,
-    description: 'Mythical underground carbon hypercar reserved only for contenders to the Street King throne.',
+    description: 'Carbon-weave prototype hypercar featuring an aerodynamic dorsal fin, Venturi splitter, and gold apex livery.',
     engineProfile: 'HYPER_TT',
     defaultPaint: '#18181B',
     baseStats: {
@@ -292,12 +312,13 @@ export const CARS: CarDefinition[] = [
       durability: 82,
     },
     chassis: {
-      length: 87,
+      bodyStyle: 'hyper_proto',
+      length: 88,
       width: 43,
-      hoodRatio: 0.28,
-      cabinOffset: 4,
-      noseTaper: 0.35,
-      tailTaper: 0.18,
+      hoodRatio: 0.26,
+      cabinOffset: 5,
+      noseTaper: 0.36,
+      tailTaper: 0.19,
       headlightStyle: 'hyper',
       ventStyle: 'naca',
     },
@@ -315,20 +336,168 @@ export const DEFAULT_UPGRADES: CarUpgrades = {
 };
 
 export function createDefaultCustomization(car: CarDefinition): CarCustomization {
-  return {
-    paintColor: car.defaultPaint,
-    paintFinish: 'metallic',
-    rimStyle: 'five_spoke',
-    rimColor: '#D1D5DB',
-    spoiler: car.category === 'Supercar' || car.category === 'Exotic' || car.category === 'Legendary' ? 'gt_wing' : 'none',
-    bodyKit: 'stock',
-    bumper: 'stock',
-    neonColor: null,
-    windowTint: 0.55,
-    decal: 'none',
-    decalColor: '#FFFFFF',
-    exhaust: car.category === 'Muscle' || car.category === 'Supercar' ? 'dual_chrome' : 'single',
-  };
+  switch (car.id) {
+    case 'veloce_hatch_gt':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#0F172A',
+        paintFinish: 'two_tone',
+        rimStyle: 'deep_mesh',
+        rimColor: '#F8FAFC',
+        spoiler: 'street_lip',
+        bodyKit: 'street_aero',
+        bumper: 'splitter',
+        neonColor: null,
+        windowTint: 0.58,
+        decal: 'geometric',
+        decalColor: '#38BDF8',
+        exhaust: 'dual_chrome',
+      };
+    case 'aether_silvia_s15':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#18181B',
+        paintFinish: 'metallic',
+        rimStyle: 'gold_forged',
+        rimColor: '#F59E0B',
+        spoiler: 'gt_wing',
+        bodyKit: 'street_aero',
+        bumper: 'canards',
+        neonColor: null,
+        windowTint: 0.65,
+        decal: 'side_slash',
+        decalColor: '#18181B',
+        exhaust: 'single',
+      };
+    case 'nihon_rx_apex':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#064E3B',
+        paintFinish: 'pearl',
+        rimStyle: 'deep_mesh',
+        rimColor: '#D1D5DB',
+        spoiler: 'gt_wing',
+        bodyKit: 'widebody',
+        bumper: 'splitter',
+        neonColor: null,
+        windowTint: 0.72,
+        decal: 'kanji_drift',
+        decalColor: '#F8FAFC',
+        exhaust: 'dual_chrome',
+      };
+    case 'ironclad_mustang_v8':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#F8FAFC',
+        paintFinish: 'metallic',
+        rimStyle: 'five_spoke',
+        rimColor: '#18181B',
+        spoiler: 'drag_ducktail',
+        bodyKit: 'stock',
+        bumper: 'splitter',
+        neonColor: null,
+        windowTint: 0.75,
+        decal: 'twin_stripes',
+        decalColor: '#F8FAFC',
+        exhaust: 'dual_chrome',
+      };
+    case 'dominion_charger_rt':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#DC2626',
+        paintFinish: 'matte',
+        rimStyle: 'five_spoke',
+        rimColor: '#18181B',
+        spoiler: 'drag_ducktail',
+        bodyKit: 'widebody',
+        bumper: 'splitter',
+        neonColor: '#EF4444',
+        windowTint: 0.9,
+        decal: 'flames',
+        decalColor: '#EF4444',
+        exhaust: 'quad_titanium',
+      };
+    case 'phantom_supra_mkx':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#18181B',
+        paintFinish: 'two_tone',
+        rimStyle: 'turbofan',
+        rimColor: '#F8FAFC',
+        spoiler: 'gt_wing',
+        bodyKit: 'widebody',
+        bumper: 'canards',
+        neonColor: '#38BDF8',
+        windowTint: 0.78,
+        decal: 'kanji_drift',
+        decalColor: '#FFFFFF',
+        exhaust: 'center_twin',
+      };
+    case 'valhalla_gtr':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#1E293B',
+        paintFinish: 'pearl',
+        rimStyle: 'carbon_aero',
+        rimColor: '#38BDF8',
+        spoiler: 'gt_wing',
+        bodyKit: 'gt_endurance',
+        bumper: 'canards',
+        neonColor: null,
+        windowTint: 0.75,
+        decal: 'geometric',
+        decalColor: '#0EA5E9',
+        exhaust: 'quad_titanium',
+      };
+    case 'sovereign_huracan_evo':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#7C3AED',
+        paintFinish: 'gradient',
+        rimStyle: 'gold_forged',
+        rimColor: '#F59E0B',
+        spoiler: 'gt_wing',
+        bodyKit: 'gt_endurance',
+        bumper: 'splitter',
+        neonColor: '#A855F7',
+        windowTint: 0.8,
+        decal: 'number_plate',
+        decalColor: '#18181B',
+        exhaust: 'center_twin',
+      };
+    case 'crown_apex_hyper1':
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#F59E0B',
+        paintFinish: 'carbon',
+        rimStyle: 'turbofan',
+        rimColor: '#F59E0B',
+        spoiler: 'gt_wing',
+        bodyKit: 'gt_endurance',
+        bumper: 'canards',
+        neonColor: '#F59E0B',
+        windowTint: 0.92,
+        decal: 'apex_gt',
+        decalColor: '#F59E0B',
+        exhaust: 'quad_titanium',
+      };
+    default:
+      return {
+        paintColor: car.defaultPaint,
+        secondaryColor: '#18181B',
+        paintFinish: 'metallic',
+        rimStyle: 'five_spoke',
+        rimColor: '#D1D5DB',
+        spoiler: 'street_lip',
+        bodyKit: 'stock',
+        bumper: 'stock',
+        neonColor: null,
+        windowTint: 0.55,
+        decal: 'none',
+        decalColor: '#FFFFFF',
+        exhaust: 'single',
+      };
+  }
 }
 
 export function computeEffectiveStats(car: CarDefinition, upgrades: CarUpgrades): CarStats {
@@ -405,8 +574,17 @@ export const UPGRADE_CATEGORIES: UpgradeCategoryMeta[] = [
 
 export function getUpgradeCost(baseCost: number, currentLevel: number, carPrice: number): number {
   const carTierMult = 1 + Math.min(1.6, carPrice / 75000);
-  return Math.round(baseCost * Math.pow(1.55, currentLevel) * carTierMult / 50) * 50;
+  return Math.round((baseCost * Math.pow(1.55, currentLevel) * carTierMult) / 50) * 50;
 }
+
+export const PAINT_FINISH_OPTIONS: { id: PaintFinishStyle; label: string; price: number }[] = [
+  { id: 'metallic', label: 'Metallic Gloss', price: 350 },
+  { id: 'matte', label: 'Stealth Matte', price: 450 },
+  { id: 'pearl', label: 'Iridescent Pearl', price: 600 },
+  { id: 'two_tone', label: 'Two-Tone Split', price: 850 },
+  { id: 'gradient', label: 'Chroma Gradient', price: 1100 },
+  { id: 'carbon', label: 'Forged Carbon', price: 1500 },
+];
 
 export const PAINT_PALETTE: { name: string; hex: string }[] = [
   { name: 'Crimson Fury', hex: '#E11D48' },
@@ -419,7 +597,7 @@ export const PAINT_PALETTE: { name: string; hex: string }[] = [
   { name: 'Championship White', hex: '#F3F4F6' },
   { name: 'Solar Yellow', hex: '#EAB308' },
   { name: 'Midnight Violet', hex: '#7C3AED' },
-  { name: 'Glacier Silver', hex: '#94A3B8' },
+  { name: 'Cyan Drift', hex: '#06B6D4' },
   { name: 'British Racing', hex: '#065F46' },
 ];
 
@@ -460,12 +638,17 @@ export const NEON_OPTIONS: { id: string; label: string; color: string | null; pr
   { id: 'violet', label: 'Ultraviolet', color: '#A855F7', price: 650 },
 ];
 
-export const DECAL_OPTIONS: { id: DecalStyle; label: string; price: number }[] = [
+export const DECAL_OPTIONS: { id: DecalStyle; label: string; price: number; exclusive?: boolean }[] = [
   { id: 'none', label: 'Clean Paint', price: 0 },
   { id: 'twin_stripes', label: 'Twin Racing Stripes', price: 450 },
   { id: 'side_slash', label: 'Side Livery Slash', price: 650 },
-  { id: 'number_plate', label: 'Track Number Plate', price: 550 },
+  { id: 'number_plate', label: 'Track Number 02', price: 550 },
   { id: 'carbon_hood', label: 'Exposed Carbon Hood', price: 850 },
+  { id: 'geometric', label: 'Geometric Splitter', price: 1100 },
+  { id: 'flames', label: 'Street Flames', price: 1250 },
+  { id: 'camo', label: 'Urban Digi-Camo', price: 1350 },
+  { id: 'kanji_drift', label: 'Tokyo Drift Livery', price: 1650 },
+  { id: 'apex_gt', label: 'Apex Gold Championship', price: 2200, exclusive: true },
 ];
 
 export const EXHAUST_OPTIONS: { id: ExhaustStyle; label: string; price: number }[] = [

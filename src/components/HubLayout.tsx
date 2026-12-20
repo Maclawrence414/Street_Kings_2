@@ -2,11 +2,12 @@ import { Settings } from 'lucide-react';
 import { ReactNode } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { CARS } from '../data/cars';
+import { DRIVER_BUILDS } from '../data/characters';
 import { PlayerSaveData } from '../types/game';
 import { xpForNextLevel } from '../utils/storage';
 import { HubRaceBackground } from './HubRaceBackground';
 
-export type HubTab = 'play' | 'garage' | 'dealership' | 'rivals' | 'stats';
+export type HubTab = 'play' | 'garage' | 'dealership' | 'driver' | 'rivals' | 'stats';
 
 interface HubLayoutProps {
   activeTab: HubTab;
@@ -19,13 +20,15 @@ interface HubLayoutProps {
 const NAV_ITEMS: { id: HubTab; label: string }[] = [
   { id: 'play', label: 'Race' },
   { id: 'garage', label: 'Garage' },
-  { id: 'dealership', label: 'Dealership' },
+  { id: 'dealership', label: 'Showroom' },
+  { id: 'driver', label: 'Driver' },
   { id: 'rivals', label: 'Rivals & Career' },
   { id: 'stats', label: 'Profile' },
 ];
 
 export function HubLayout({ activeTab, onSelectTab, onOpenSettings, save, children }: HubLayoutProps) {
   const activeCar = CARS.find((c) => c.id === save.activeCarId) || CARS[0];
+  const activeDriver = DRIVER_BUILDS.find((d) => d.id === save.activeDriverId) || DRIVER_BUILDS[0];
   const nextXp = xpForNextLevel(save.level);
   const xpPct = Math.min(100, Math.round((save.xp / nextXp) * 100));
 
@@ -46,7 +49,7 @@ export function HubLayout({ activeTab, onSelectTab, onOpenSettings, save, childr
             }}
             className="font-display text-2xl font-extrabold tracking-wider text-white whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded"
           >
-            STREET <span className="text-amber-500">KINGS</span>
+            STREET <span className="text-amber-500">KING 2</span>
           </button>
 
           {/* Zone 2: Clean Single-Line Nav Links */}
@@ -139,7 +142,10 @@ export function HubLayout({ activeTab, onSelectTab, onOpenSettings, save, childr
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-slate-200">
+          <div className="flex flex-wrap items-center gap-3 text-slate-200">
+            <span className="text-slate-300">Driver</span>
+            <span className="font-semibold text-white">{activeDriver.name}</span>
+            <span className="text-white/25" aria-hidden="true">/</span>
             <span className="text-slate-300">Active Ride</span>
             <span className="font-semibold text-white">
               {activeCar.brand} {activeCar.name}
