@@ -1,7 +1,12 @@
-import { Lock, Mail, ShieldCheck, User as UserIcon, X } from 'lucide-react';
-import { FormEvent, useState } from 'react';
+import { Check, Copy, Globe, Lock, Mail, RefreshCw, ShieldCheck, User as UserIcon, X } from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  FirebaseAuthDiagnostic,
+  firebasePublicInfo,
+  runFirebaseAuthDiagnostic,
+} from '../firebase';
 
 interface AuthModalProps {
   onClose: () => void;
@@ -9,13 +14,49 @@ interface AuthModalProps {
 }
 
 export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
-  const { loginWithGoogle, loginWithEmail, registerWithEmail, authError, clearAuthError } = useAuth();
+  const { loginWithGoogle, loginWithEmail, registerWithEmail, authError, authErrorCode, clearAuthError } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagnostic, setDiagnostic] = useState<FirebaseAuthDiagnostic | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
+
+  const loadDiagnostic = useCallback(async () => {
+    setDiagLoading(true);
+    try {
+      const res = await runFirebaseAuthDiagnostic();
+      setDiagnostic(res);
+    } finally {
+      setDiagLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authErrorCode === 'auth/unauthorized-domain' || authErrorCode === 'auth/operation-not-allowed') {
+      setShowDiagnostics(true);
+    }
+  }, [authErrorCode]);
+
+  useEffect(() => {
+    if (showDiagnostics && !diagnostic && !diagLoading) {
+      void loadDiagnostic();
+    }
+  }, [showDiagnostics, diagnostic, diagLoading, loadDiagnostic]);
+
+  const handleCopyHost = async (host: string) => {
+    try {
+      await navigator.clipboard.writeText(host);
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 1800);
+    } catch {
+      // Clipboard blocked in restricted iframe
+    }
+  };
 
   const handleGoogle = async () => {
     soundEngine.playUiClick(740);
@@ -66,10 +107,11 @@ export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
   };
 
   const displayError = localError || authError;
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#090B10]/85 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#121620] border border-white/12 rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.75)] overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#090B10]/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-md bg-[#121620] border border-white/12 rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.75)] overflow-hidden my-auto">
         <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
           <div>
             <p className="text-[11px] font-semibold text-amber-400 tracking-wide">STREET KINGS 2 · ONLINE</p>
@@ -157,7 +199,7 @@ export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
             </label>
 
             {displayError && (
-              <div className="p-3 rounded-lg bg-red-500/12 border border-red-500/35 text-xs text-red-300">
+              <div className="p-3 rounded-lg bg-red-500/12 border border-red-500/35 text-xs text-red-200 leading-relaxed">
                 {displayError}
               </div>
             )}
@@ -200,6 +242,94 @@ export function AuthModal({ onClose, onAuthenticated }: AuthModalProps) {
                   Sign In
                 </button>
               </>
+            )}
+          </div>
+
+          <div className="border-t border-white/10 pt-3">
+            <button
+              type="button"
+              onClick={() => setShowDiagnostics((v) => !v)}
+              className="w-full flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-amber-400" />
+                Firebase Domain & Project Check
+              </span>
+              <span>{showDiagnostics ? 'Hide' : 'Inspect'}</span>
+            </button>
+
+            {showDiagnostics && (
+              <div className="mt-3 p-3 rounded-xl bg-[#0B0D11] border border-white/10 text-[11px] space-y-2 text-slate-300">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Active Hostname</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <code className="text-amber-300 truncate max-w-[205px]" title={currentHost}>
+                      {currentHost || 'unknown'}
+                    </code>
+                    {currentHost && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyHost(currentHost)}
+                        aria-label="Copy active hostname"
+                        className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        {copiedHost ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Firebase Project</span>
+                  <code className="text-white truncate">{firebasePublicInfo.projectId}</code>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Auth Domain</span>
+                  <code className="text-slate-200 truncate">{firebasePublicInfo.authDomain}</code>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/8">
+                  <span className="text-slate-400">Domain Authorization</span>
+                  <div className="flex items-center gap-2">
+                    {diagLoading ? (
+                      <span className="text-slate-400">Checking...</span>
+                    ) : diagnostic?.isDomainAuthorized === true ? (
+                      <span className="text-emerald-400 font-semibold">Authorized</span>
+                    ) : diagnostic?.isDomainAuthorized === false ? (
+                      <span className="text-red-400 font-semibold">Not Authorized</span>
+                    ) : (
+                      <span className="text-amber-300">Unavailable</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void loadDiagnostic()}
+                      disabled={diagLoading}
+                      aria-label="Refresh Firebase domain check"
+                      className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${diagLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
+
+                {diagnostic?.authorizedDomains && diagnostic.authorizedDomains.length > 0 && (
+                  <div className="pt-1 border-t border-white/8 space-y-1">
+                    <p className="text-slate-400">Authorized domains on {diagnostic.projectId}:</p>
+                    <ul className="space-y-0.5 max-h-24 overflow-y-auto text-[10px] font-mono text-slate-300">
+                      {diagnostic.authorizedDomains.map((d) => (
+                        <li key={d} className="truncate">
+                          • {d}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {diagnostic?.lookupError && (
+                  <p className="text-red-300 text-[10px]">Lookup note: {diagnostic.lookupError}</p>
+                )}
+              </div>
             )}
           </div>
         </div>

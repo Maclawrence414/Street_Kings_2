@@ -9,13 +9,14 @@ import {
   User,
 } from 'firebase/auth';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
-import { auth, googleProvider } from '../firebase';
+import { auth, firebasePublicInfo, googleProvider } from '../firebase';
 import { setOnlineStatus } from '../services/firebaseProfileService';
 
 interface AuthContextValue {
   user: User | null;
   authReady: boolean;
   authError: string | null;
+  authErrorCode: string | null;
   clearAuthError: () => void;
   getIdToken: () => Promise<string | null>;
   loginWithGoogle: () => Promise<User>;
@@ -27,25 +28,42 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function formatAuthError(error: unknown): string {
+function formatAuthError(error: unknown): { code: string; message: string } {
   const code = (error as { code?: string })?.code || '';
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : 'unknown-host';
+
   switch (code) {
+    case 'auth/unauthorized-domain':
+      return {
+        code,
+        message: `Unauthorized domain "${hostname}" for Firebase project "${firebasePublicInfo.projectId}" (${firebasePublicInfo.authDomain}). Add "${hostname}" under Firebase Console → Authentication → Settings → Authorized domains, or switch to your target Firebase project.`,
+      };
     case 'auth/invalid-email':
-      return 'Please enter a valid email address.';
+      return { code, message: 'Please enter a valid email address.' };
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
-      return 'Incorrect email or password.';
+      return { code, message: 'Incorrect email or password.' };
     case 'auth/email-already-in-use':
-      return 'An account with this email already exists.';
+      return { code, message: 'An account with this email already exists.' };
     case 'auth/weak-password':
-      return 'Password must be at least 6 characters.';
+      return { code, message: 'Password must be at least 6 characters.' };
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in popup was closed before completing.';
+      return { code, message: 'Google sign-in popup was closed before completing.' };
+    case 'auth/popup-blocked':
+      return { code, message: 'Browser blocked the Google sign-in popup. Allow popups for this site and try again.' };
+    case 'auth/cancelled-popup-request':
+      return { code, message: 'A previous Google sign-in popup was still pending. Please try again.' };
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not yet enabled in Firebase Console -> Authentication -> Sign-in method. Use Google Sign-In or enable Email/Password.';
+      return {
+        code,
+        message: `Email/Password sign-in is currently disabled on Firebase project "${firebasePublicInfo.projectId}". Enable Email/Password under Authentication → Sign-in method, or use Google Sign-In.`,
+      };
     default:
-      return error instanceof Error ? error.message : 'Authentication failed.';
+      return {
+        code: code || 'auth/unknown',
+        message: error instanceof Error ? error.message : 'Authentication failed.',
+      };
   }
 }
 
@@ -53,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
@@ -62,7 +81,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, []);
 
-  const clearAuthError = useCallback(() => setAuthError(null), []);
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+    setAuthErrorCode(null);
+  }, []);
 
   const getIdToken = useCallback(async (): Promise<string | null> => {
     if (!auth.currentUser) return null;
@@ -70,46 +92,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loginWithGoogle = useCallback(async () => {
-    setAuthError(null);
+    clearAuthError();
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       return cred.user;
     } catch (err) {
-      const msg = formatAuthError(err);
-      setAuthError(msg);
-      throw new Error(msg);
+      const formatted = formatAuthError(err);
+      setAuthError(formatted.message);
+      setAuthErrorCode(formatted.code);
+      throw new Error(formatted.message);
     }
-  }, []);
+  }, [clearAuthError]);
 
-  const loginWithEmail = useCallback(async (email: string, password: string) => {
-    setAuthError(null);
-    try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      return cred.user;
-    } catch (err) {
-      const msg = formatAuthError(err);
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-  }, []);
-
-  const registerWithEmail = useCallback(async (username: string, email: string, password: string) => {
-    setAuthError(null);
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      await updateProfile(cred.user, { displayName: username.trim().slice(0, 24) });
+  const loginWithEmail = useCallback(
+    async (email: string, password: string) => {
+      clearAuthError();
       try {
-        await sendEmailVerification(cred.user);
-      } catch {
-        // Ignore verification email rate limits
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        return cred.user;
+      } catch (err) {
+        const formatted = formatAuthError(err);
+        setAuthError(formatted.message);
+        setAuthErrorCode(formatted.code);
+        throw new Error(formatted.message);
       }
-      return cred.user;
-    } catch (err) {
-      const msg = formatAuthError(err);
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-  }, []);
+    },
+    [clearAuthError]
+  );
+
+  const registerWithEmail = useCallback(
+    async (username: string, email: string, password: string) => {
+      clearAuthError();
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        await updateProfile(cred.user, { displayName: username.trim().slice(0, 24) });
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // Ignore verification email rate limits
+        }
+        return cred.user;
+      } catch (err) {
+        const formatted = formatAuthError(err);
+        setAuthError(formatted.message);
+        setAuthErrorCode(formatted.code);
+        throw new Error(formatted.message);
+      }
+    },
+    [clearAuthError]
+  );
 
   const resendVerificationEmail = useCallback(async () => {
     if (!auth.currentUser) return;
@@ -129,6 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         authReady,
         authError,
+        authErrorCode,
         clearAuthError,
         getIdToken,
         loginWithGoogle,
