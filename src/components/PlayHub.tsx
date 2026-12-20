@@ -154,7 +154,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
           <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
             <div className="space-y-2">
               <p className="text-xs font-medium text-amber-400">
-                STREET KING 2 · Tokyo · New York · London · Dubai · Los Angeles · {save.defeatedRivals.length}/{RIVALS.length} Rivals Beaten
+                STREET KINGS 2 · Tokyo · New York · London · Dubai · Los Angeles · {save.defeatedRivals.length}/{RIVALS.length} Rivals Beaten
               </p>
               <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white leading-[0.96] text-balance">
                 Own the Streets. Claim the Crown.

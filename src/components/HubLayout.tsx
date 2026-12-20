@@ -1,4 +1,4 @@
-import { Settings } from 'lucide-react';
+import { Settings, Wifi } from 'lucide-react';
 import { ReactNode } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { CARS } from '../data/cars';
@@ -7,18 +7,23 @@ import { PlayerSaveData } from '../types/game';
 import { xpForNextLevel } from '../utils/storage';
 import { HubRaceBackground } from './HubRaceBackground';
 
-export type HubTab = 'play' | 'garage' | 'dealership' | 'driver' | 'rivals' | 'stats';
+export type HubTab = 'play' | 'multiplayer' | 'garage' | 'dealership' | 'driver' | 'rivals' | 'stats';
 
 interface HubLayoutProps {
   activeTab: HubTab;
   onSelectTab: (tab: HubTab) => void;
   onOpenSettings: () => void;
+  onOpenAuth?: () => void;
+  onlineUsername?: string | null;
+  onlineCount?: number;
+  pendingInviteCount?: number;
   save: PlayerSaveData;
   children: ReactNode;
 }
 
 const NAV_ITEMS: { id: HubTab; label: string }[] = [
   { id: 'play', label: 'Race' },
+  { id: 'multiplayer', label: 'Online' },
   { id: 'garage', label: 'Garage' },
   { id: 'dealership', label: 'Showroom' },
   { id: 'driver', label: 'Driver' },
@@ -26,7 +31,17 @@ const NAV_ITEMS: { id: HubTab; label: string }[] = [
   { id: 'stats', label: 'Profile' },
 ];
 
-export function HubLayout({ activeTab, onSelectTab, onOpenSettings, save, children }: HubLayoutProps) {
+export function HubLayout({
+  activeTab,
+  onSelectTab,
+  onOpenSettings,
+  onOpenAuth,
+  onlineUsername,
+  onlineCount = 0,
+  pendingInviteCount = 0,
+  save,
+  children,
+}: HubLayoutProps) {
   const activeCar = CARS.find((c) => c.id === save.activeCarId) || CARS[0];
   const activeDriver = DRIVER_BUILDS.find((d) => d.id === save.activeDriverId) || DRIVER_BUILDS[0];
   const nextXp = xpForNextLevel(save.level);
@@ -49,13 +64,14 @@ export function HubLayout({ activeTab, onSelectTab, onOpenSettings, save, childr
             }}
             className="font-display text-2xl font-extrabold tracking-wider text-white whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded"
           >
-            STREET <span className="text-amber-500">KING 2</span>
+            STREET <span className="text-amber-500">KINGS 2</span>
           </button>
 
           {/* Zone 2: Clean Single-Line Nav Links */}
           <nav className="hidden md:flex items-center gap-6">
             {NAV_ITEMS.map((item) => {
               const active = activeTab === item.id;
+              const badge = item.id === 'multiplayer' && pendingInviteCount > 0 ? pendingInviteCount : 0;
               return (
                 <button
                   key={item.id}
@@ -64,13 +80,18 @@ export function HubLayout({ activeTab, onSelectTab, onOpenSettings, save, childr
                     soundEngine.playUiClick(640);
                     onSelectTab(item.id);
                   }}
-                  className={`py-1.5 text-sm font-medium transition-all duration-150 whitespace-nowrap shrink-0 border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                  className={`py-1.5 text-sm font-medium transition-all duration-150 whitespace-nowrap shrink-0 border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 flex items-center gap-1.5 ${
                     active
                       ? 'text-white border-amber-500'
                       : 'text-slate-300 border-transparent hover:text-white'
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {badge > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold rounded-full bg-amber-500 text-black">
+                      {badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -151,7 +172,27 @@ export function HubLayout({ activeTab, onSelectTab, onOpenSettings, save, childr
               {activeCar.brand} {activeCar.name}
             </span>
             <span className="text-white/25" aria-hidden="true">·</span>
-            <span className="text-amber-300/90">{activeCar.category}</span>
+            {onlineUsername ? (
+              <button
+                type="button"
+                onClick={() => onSelectTab('multiplayer')}
+                className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold cursor-pointer hover:underline"
+              >
+                <Wifi className="w-3.5 h-3.5" />
+                <span>{onlineUsername}</span>
+                {onlineCount > 0 && <span className="text-slate-400 font-mono-tabular">({onlineCount})</span>}
+              </button>
+            ) : (
+              onOpenAuth && (
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="text-amber-400 font-semibold hover:underline cursor-pointer"
+                >
+                  Sign In Online
+                </button>
+              )
+            )}
           </div>
         </div>
       </div>

@@ -2,8 +2,8 @@ import { CARS, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars
 import { createDefaultDriverCustomization, DRIVER_BUILDS } from '../data/characters';
 import { GameSettings, PlayerSaveData } from '../types/game';
 
-const STORAGE_KEY = 'street_king_2_save_v1';
-const LEGACY_STORAGE_KEY = 'street_kings_save_v1';
+const STORAGE_KEY = 'street_kings_2_save_v1';
+const LEGACY_KEYS = ['street_king_2_save_v1', 'street_kings_save_v1'];
 
 export const DEFAULT_SETTINGS: GameSettings = {
   masterVolume: 0.7,
@@ -58,7 +58,10 @@ export function createInitialSaveData(): PlayerSaveData {
 
 export function loadSaveData(): PlayerSaveData {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(STORAGE_KEY) ||
+      LEGACY_KEYS.map((k) => localStorage.getItem(k)).find((v) => v !== null) ||
+      null;
     if (!raw) return createInitialSaveData();
     const parsed = JSON.parse(raw) as Partial<PlayerSaveData>;
     const initial = createInitialSaveData();

@@ -420,7 +420,7 @@ export function CharacterPreviewCanvas({
           ctx.fillStyle = accentColor;
           ctx.font = 'bold 7px sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText('KING 2', -sinY * 2, shY + 24);
+          ctx.fillText('KINGS 2', -sinY * 2, shY + 24);
         }
 
         ctx.fillStyle = '#0F172A';

@@ -18,11 +18,11 @@ const CHAPTER_META: { chapter: number; title: string; subtitle: string }[] = [
   { chapter: 1, title: 'Stage 1 · Local Street Circuits', subtitle: 'Build early cash, unlock New York & face Viper' },
   { chapter: 2, title: 'Stage 2 · Underground & City Series', subtitle: 'Traffic slaloms, knockouts & mountain touge duels' },
   { chapter: 3, title: 'Stage 3 · Regional Gauntlet', subtitle: 'Heavy harbor muscle, coastal marathons & Shuto tunnels' },
-  { chapter: 4, title: 'Stage 4 · Street King 2 Finale', subtitle: 'Rain-soaked Tokyo elite & the Dubai Skyway throne' },
+  { chapter: 4, title: 'Stage 4 · Street Kings 2 Finale', subtitle: 'Rain-soaked Tokyo elite & the Dubai Skyway throne' },
 ];
 
 function getCareerRank(rep: number, defeatedCount: number): { title: string; nextRep: number | null } {
-  if (defeatedCount >= RIVALS.length) return { title: 'Undisputed STREET KING 2', nextRep: null };
+  if (defeatedCount >= RIVALS.length) return { title: 'Undisputed STREET KINGS 2 Champion', nextRep: null };
   if (rep >= 4800) return { title: 'Crown Contender', nextRep: null };
   if (rep >= 3200) return { title: 'Midnight Sovereign', nextRep: 4800 };
   if (rep >= 1800) return { title: 'Apex Syndicate Ace', nextRep: 3200 };
@@ -68,7 +68,7 @@ export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
         <div className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-white/14 bg-[#0F131C]/84 backdrop-blur-xl p-6 flex flex-col justify-between gap-5">
           <img
             src="/src/assets/images/street_king_2_splash_1797705582726.jpg"
-            alt="Street King 2 Career Progression"
+            alt="STREET KINGS 2 Career Progression"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover opacity-22 pointer-events-none"
           />
@@ -78,7 +78,7 @@ export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400">
                 <Crown className="w-4 h-4" />
-                STREET KING 2 Career Progression
+                STREET KINGS 2 Career Progression
               </span>
               <span className="text-xs font-mono-tabular text-slate-300">
                 {save.reputation.toLocaleString()} REP

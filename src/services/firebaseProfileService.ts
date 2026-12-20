@@ -1,0 +1,577 @@
+import { User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { CARS, createDefaultCustomization } from '../data/cars';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  LeaderboardPeriod,
+  MultiplayerRaceSummary,
+  MultiplayerStats,
+  PlayerSaveData,
+  PublicProfileData,
+} from '../types/game';
+import { createInitialSaveData, xpForNextLevel } from '../utils/storage';
+
+export interface CloudUserRecord {
+  uid: string;
+  username: string;
+  usernameLower: string;
+  email?: string;
+  achievements: string[];
+  multiplayerStats: MultiplayerStats;
+  saveData: PlayerSaveData;
+}
+
+export const DEFAULT_MULTIPLAYER_STATS: MultiplayerStats = {
+  racesPlayed: 0,
+  wins: 0,
+  losses: 0,
+  podiums: 0,
+  rankedPoints: 1000,
+  rankTitle: 'Underground Rookie',
+  championshipsWon: 0,
+  bestFinishStreak: 0,
+  currentStreak: 0,
+};
+
+export function sanitizeFirestoreUsername(raw: string | null | undefined, fallbackSeed = 'Racer'): string {
+  const cleaned = String(raw || '')
+    .replace(/[^a-zA-Z0-9_\- ]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 24);
+  if (cleaned.length >= 3) return cleaned;
+  const suffix = fallbackSeed.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || '2077';
+  return `Racer_${suffix}`.slice(0, 24);
+}
+
+export function getPeriodKey(period: LeaderboardPeriod, now = new Date()): string {
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(now.getUTCDate()).padStart(2, '0');
+  if (period === 'daily') return `${year}-${month}-${day}`;
+  if (period === 'weekly') {
+    const startOfYear = new Date(Date.UTC(year, 0, 1));
+    const days = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000);
+    const week = Math.ceil((days + startOfYear.getUTCDay() + 1) / 7);
+    return `${year}-W${String(week).padStart(2, '0')}`;
+  }
+  return 'all_time';
+}
+
+function mergeSaves(localSave: PlayerSaveData, cloudDoc: Record<string, unknown>): PlayerSaveData {
+  const initial = createInitialSaveData();
+  const cloudOwned = (cloudDoc.ownedCars as PlayerSaveData['ownedCars']) || {};
+  const mergedOwned = {
+    ...initial.ownedCars,
+    ...localSave.ownedCars,
+    ...cloudOwned,
+  };
+
+  const localTotalScore = localSave.cash + localSave.reputation * 2 + localSave.stats.racesPlayed * 500;
+  const cloudCash = typeof cloudDoc.cash === 'number' ? cloudDoc.cash : 0;
+  const cloudRep = typeof cloudDoc.reputation === 'number' ? cloudDoc.reputation : 0;
+  const cloudStats = (cloudDoc.stats as Partial<PlayerSaveData['stats']>) || {};
+  const cloudTotalScore = cloudCash + cloudRep * 2 + (cloudStats.racesPlayed || 0) * 500;
+  const preferCloud = cloudTotalScore >= localTotalScore;
+
+  const unlockedDrivers = Array.from(
+    new Set([
+      ...(localSave.unlockedDrivers || []),
+      ...((Array.isArray(cloudDoc.unlockedDrivers) ? cloudDoc.unlockedDrivers : []) as string[]),
+    ])
+  );
+  const defeatedRivals = Array.from(
+    new Set([
+      ...(localSave.defeatedRivals || []),
+      ...((Array.isArray(cloudDoc.defeatedRivals) ? cloudDoc.defeatedRivals : []) as string[]),
+    ])
+  );
+  const completedCareerEvents = Array.from(
+    new Set([
+      ...(localSave.completedCareerEvents || []),
+      ...((Array.isArray(cloudDoc.completedCareerEvents) ? cloudDoc.completedCareerEvents : []) as string[]),
+    ])
+  );
+  const wonChampionships = Array.from(
+    new Set([
+      ...(localSave.wonChampionships || []),
+      ...((Array.isArray(cloudDoc.wonChampionships) ? cloudDoc.wonChampionships : []) as string[]),
+    ])
+  );
+  const unlockedCosmetics = Array.from(
+    new Set([
+      ...(localSave.unlockedCosmetics || []),
+      ...((Array.isArray(cloudDoc.unlockedCosmetics) ? cloudDoc.unlockedCosmetics : []) as string[]),
+    ])
+  );
+
+  return {
+    cash: preferCloud ? cloudCash : Math.max(cloudCash, localSave.cash),
+    reputation: preferCloud ? cloudRep : Math.max(cloudRep, localSave.reputation),
+    xp: typeof cloudDoc.xp === 'number' && preferCloud ? cloudDoc.xp : localSave.xp,
+    level: typeof cloudDoc.level === 'number' ? Math.max(cloudDoc.level, localSave.level) : localSave.level,
+    activeCarId:
+      preferCloud && typeof cloudDoc.activeCarId === 'string' && mergedOwned[cloudDoc.activeCarId]
+        ? cloudDoc.activeCarId
+        : localSave.activeCarId,
+    ownedCars: mergedOwned,
+    activeDriverId:
+      preferCloud && typeof cloudDoc.activeDriverId === 'string' ? cloudDoc.activeDriverId : localSave.activeDriverId,
+    unlockedDrivers,
+    driverCustomization:
+      preferCloud && cloudDoc.driverCustomization
+        ? (cloudDoc.driverCustomization as PlayerSaveData['driverCustomization'])
+        : localSave.driverCustomization,
+    defeatedRivals,
+    completedCareerEvents,
+    wonChampionships,
+    bestLapTimes: {
+      ...localSave.bestLapTimes,
+      ...((cloudDoc.bestLapTimes as Record<string, number>) || {}),
+    },
+    bestDriftScores: {
+      ...localSave.bestDriftScores,
+      ...((cloudDoc.bestDriftScores as Record<string, number>) || {}),
+    },
+    unlockedCosmetics,
+    stats: {
+      ...initial.stats,
+      ...localSave.stats,
+      ...(preferCloud ? cloudStats : {}),
+    },
+    settings: {
+      ...initial.settings,
+      ...localSave.settings,
+      ...((cloudDoc.settings as Partial<PlayerSaveData['settings']>) || {}),
+    },
+  };
+}
+
+export async function bootstrapCloudUserAccount(
+  user: User,
+  localSave: PlayerSaveData,
+  preferredUsername?: string
+): Promise<CloudUserRecord> {
+  const userRef = doc(db, 'users', user.uid);
+  const publicRef = doc(db, 'publicProfiles', user.uid);
+
+  let existingUserData: Record<string, unknown> | null = null;
+  try {
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      existingUserData = snap.data();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+  }
+
+  const chosenName = sanitizeFirestoreUsername(
+    preferredUsername ||
+      (existingUserData?.username as string | undefined) ||
+      user.displayName ||
+      user.email?.split('@')[0],
+    user.uid
+  );
+
+  let mergedSave: PlayerSaveData;
+  let mpStats: MultiplayerStats = { ...DEFAULT_MULTIPLAYER_STATS };
+  let achievements: string[] = [];
+
+  if (!existingUserData) {
+    mergedSave = localSave;
+    const activeCar = CARS.find((c) => c.id === mergedSave.activeCarId) || CARS[0];
+    const carCustom = mergedSave.ownedCars[activeCar.id]?.customization || createDefaultCustomization(activeCar);
+
+    try {
+      await setDoc(userRef, {
+        uid: user.uid,
+        username: chosenName,
+        usernameLower: chosenName.toLowerCase(),
+        ...(user.email ? { email: user.email } : {}),
+        cash: Math.round(mergedSave.cash),
+        reputation: Math.round(mergedSave.reputation),
+        xp: Math.round(mergedSave.xp),
+        level: Math.max(1, Math.round(mergedSave.level)),
+        activeCarId: mergedSave.activeCarId,
+        activeDriverId: mergedSave.activeDriverId,
+        ownedCars: mergedSave.ownedCars,
+        unlockedDrivers: mergedSave.unlockedDrivers.slice(0, 20),
+        driverCustomization: mergedSave.driverCustomization,
+        defeatedRivals: mergedSave.defeatedRivals.slice(0, 32),
+        completedCareerEvents: mergedSave.completedCareerEvents.slice(0, 64),
+        wonChampionships: mergedSave.wonChampionships.slice(0, 24),
+        bestLapTimes: mergedSave.bestLapTimes,
+        bestDriftScores: mergedSave.bestDriftScores,
+        unlockedCosmetics: mergedSave.unlockedCosmetics.slice(0, 128),
+        achievements: [],
+        stats: mergedSave.stats,
+        multiplayerStats: mpStats,
+        settings: mergedSave.settings,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
+    }
+
+    try {
+      await setDoc(publicRef, {
+        uid: user.uid,
+        isPublic: true,
+        username: chosenName,
+        usernameLower: chosenName.toLowerCase(),
+        ...(user.photoURL ? { avatarUrl: user.photoURL.slice(0, 300) } : {}),
+        activeCarId: activeCar.id,
+        activeCarName: `${activeCar.brand} ${activeCar.name}`,
+        carCustom,
+        activeDriverId: mergedSave.activeDriverId,
+        driverCustomization: mergedSave.driverCustomization,
+        favoriteVehicle: `${activeCar.brand} ${activeCar.name}`,
+        rankTitle: mpStats.rankTitle,
+        racingPoints: mpStats.rankedPoints,
+        wins: 0,
+        losses: 0,
+        totalRaces: 0,
+        championshipsWon: mergedSave.wonChampionships.length,
+        achievements: [],
+        level: Math.max(1, mergedSave.level),
+        reputation: Math.round(mergedSave.reputation),
+        isOnline: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `publicProfiles/${user.uid}`);
+    }
+  } else {
+    mergedSave = mergeSaves(localSave, existingUserData);
+    mpStats = {
+      ...DEFAULT_MULTIPLAYER_STATS,
+      ...((existingUserData.multiplayerStats as Partial<MultiplayerStats>) || {}),
+    };
+    achievements = Array.isArray(existingUserData.achievements) ? (existingUserData.achievements as string[]) : [];
+
+    // Ensure public profile exists and is online
+    const activeCar = CARS.find((c) => c.id === mergedSave.activeCarId) || CARS[0];
+    const carCustom = mergedSave.ownedCars[activeCar.id]?.customization || createDefaultCustomization(activeCar);
+    try {
+      const pubSnap = await getDoc(publicRef);
+      if (!pubSnap.exists()) {
+        await setDoc(publicRef, {
+          uid: user.uid,
+          isPublic: true,
+          username: chosenName,
+          usernameLower: chosenName.toLowerCase(),
+          ...(user.photoURL ? { avatarUrl: user.photoURL.slice(0, 300) } : {}),
+          activeCarId: activeCar.id,
+          activeCarName: `${activeCar.brand} ${activeCar.name}`,
+          carCustom,
+          activeDriverId: mergedSave.activeDriverId,
+          driverCustomization: mergedSave.driverCustomization,
+          favoriteVehicle: `${activeCar.brand} ${activeCar.name}`,
+          rankTitle: mpStats.rankTitle,
+          racingPoints: mpStats.rankedPoints,
+          wins: mpStats.wins,
+          losses: mpStats.losses,
+          totalRaces: mpStats.racesPlayed,
+          championshipsWon: mergedSave.wonChampionships.length + mpStats.championshipsWon,
+          achievements: achievements.slice(0, 40),
+          level: Math.max(1, mergedSave.level),
+          reputation: Math.round(mergedSave.reputation),
+          isOnline: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(publicRef, {
+          activeCarId: activeCar.id,
+          activeCarName: `${activeCar.brand} ${activeCar.name}`,
+          carCustom,
+          activeDriverId: mergedSave.activeDriverId,
+          driverCustomization: mergedSave.driverCustomization,
+          level: Math.max(1, mergedSave.level),
+          reputation: Math.round(mergedSave.reputation),
+          isOnline: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `publicProfiles/${user.uid}`);
+    }
+  }
+
+  return {
+    uid: user.uid,
+    username: chosenName,
+    usernameLower: chosenName.toLowerCase(),
+    email: user.email || undefined,
+    achievements,
+    multiplayerStats: mpStats,
+    saveData: mergedSave,
+  };
+}
+
+export async function syncSaveToCloud(
+  uid: string,
+  username: string,
+  saveData: PlayerSaveData,
+  mpStats: MultiplayerStats,
+  achievements: string[],
+  avatarUrl?: string
+): Promise<void> {
+  const cleanName = sanitizeFirestoreUsername(username, uid);
+  const activeCar = CARS.find((c) => c.id === saveData.activeCarId) || CARS[0];
+  const carCustom = saveData.ownedCars[activeCar.id]?.customization || createDefaultCustomization(activeCar);
+
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      username: cleanName,
+      usernameLower: cleanName.toLowerCase(),
+      cash: Math.max(0, Math.round(saveData.cash)),
+      reputation: Math.max(0, Math.round(saveData.reputation)),
+      xp: Math.max(0, Math.round(saveData.xp)),
+      level: Math.max(1, Math.round(saveData.level)),
+      activeCarId: saveData.activeCarId,
+      activeDriverId: saveData.activeDriverId,
+      ownedCars: saveData.ownedCars,
+      unlockedDrivers: saveData.unlockedDrivers.slice(0, 20),
+      driverCustomization: saveData.driverCustomization,
+      defeatedRivals: saveData.defeatedRivals.slice(0, 32),
+      completedCareerEvents: saveData.completedCareerEvents.slice(0, 64),
+      wonChampionships: saveData.wonChampionships.slice(0, 24),
+      bestLapTimes: saveData.bestLapTimes,
+      bestDriftScores: saveData.bestDriftScores,
+      unlockedCosmetics: saveData.unlockedCosmetics.slice(0, 128),
+      achievements: achievements.slice(0, 40),
+      stats: saveData.stats,
+      multiplayerStats: mpStats,
+      settings: saveData.settings,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'publicProfiles', uid), {
+      username: cleanName,
+      usernameLower: cleanName.toLowerCase(),
+      ...(avatarUrl ? { avatarUrl: avatarUrl.slice(0, 300) } : {}),
+      activeCarId: activeCar.id,
+      activeCarName: `${activeCar.brand} ${activeCar.name}`,
+      carCustom,
+      activeDriverId: saveData.activeDriverId,
+      driverCustomization: saveData.driverCustomization,
+      favoriteVehicle: `${activeCar.brand} ${activeCar.name}`,
+      rankTitle: mpStats.rankTitle,
+      racingPoints: Math.max(0, mpStats.rankedPoints),
+      wins: Math.max(0, mpStats.wins),
+      losses: Math.max(0, mpStats.losses),
+      totalRaces: Math.max(0, mpStats.racesPlayed),
+      championshipsWon: saveData.wonChampionships.length + mpStats.championshipsWon,
+      achievements: achievements.slice(0, 40),
+      level: Math.max(1, saveData.level),
+      reputation: Math.max(0, Math.round(saveData.reputation)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `publicProfiles/${uid}`);
+  }
+}
+
+export async function setOnlineStatus(uid: string, isOnline: boolean, currentRoomId = ''): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'publicProfiles', uid), {
+      isOnline,
+      currentRoomId: currentRoomId.slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal during unload/sign-out
+  }
+}
+
+export async function getPublicProfile(uid: string): Promise<PublicProfileData | null> {
+  try {
+    const snap = await getDoc(doc(db, 'publicProfiles', uid));
+    if (!snap.exists()) return null;
+    return snap.data() as PublicProfileData;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `publicProfiles/${uid}`);
+  }
+}
+
+export async function searchPublicProfiles(term: string): Promise<PublicProfileData[]> {
+  const clean = term.trim().toLowerCase();
+  try {
+    const col = collection(db, 'publicProfiles');
+    const q = clean
+      ? query(
+          col,
+          where('isPublic', '==', true),
+          where('usernameLower', '>=', clean),
+          where('usernameLower', '<=', `${clean}\uf8ff`),
+          limit(24)
+        )
+      : query(col, where('isPublic', '==', true), orderBy('racingPoints', 'desc'), limit(24));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PublicProfileData);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'publicProfiles');
+  }
+}
+
+export async function recordVerifiedMultiplayerResult(
+  uid: string,
+  username: string,
+  localSave: PlayerSaveData,
+  prevMpStats: MultiplayerStats,
+  prevAchievements: string[],
+  summary: MultiplayerRaceSummary,
+  avatarUrl?: string
+): Promise<{
+  nextSave: PlayerSaveData;
+  nextMpStats: MultiplayerStats;
+  nextAchievements: string[];
+}> {
+  const myEntry = summary.results.find((r) => r.uid === uid);
+  if (!myEntry) {
+    return { nextSave: localSave, nextMpStats: prevMpStats, nextAchievements: prevAchievements };
+  }
+
+  let cash = localSave.cash + myEntry.cashEarned;
+  let rep = localSave.reputation + myEntry.repEarned;
+  let xp = localSave.xp + myEntry.xpEarned;
+  let level = localSave.level;
+  while (xp >= xpForNextLevel(level)) {
+    xp -= xpForNextLevel(level);
+    level += 1;
+  }
+
+  const won = !myEntry.dnf && myEntry.position === 1;
+  const podium = !myEntry.dnf && myEntry.position <= 3;
+  const nextStreak = won ? prevMpStats.currentStreak + 1 : 0;
+
+  const unlockedCosmetics =
+    myEntry.unlockedCosmetic && !localSave.unlockedCosmetics.includes(myEntry.unlockedCosmetic)
+      ? [...localSave.unlockedCosmetics, myEntry.unlockedCosmetic]
+      : localSave.unlockedCosmetics;
+
+  const nextSave: PlayerSaveData = {
+    ...localSave,
+    cash,
+    reputation: rep,
+    xp,
+    level,
+    unlockedCosmetics,
+    stats: {
+      ...localSave.stats,
+      racesPlayed: localSave.stats.racesPlayed + 1,
+      racesWon: localSave.stats.racesWon + (won ? 1 : 0),
+      highestSpeedKmh: Math.max(localSave.stats.highestSpeedKmh, myEntry.topSpeedKmh),
+      totalCashEarned: localSave.stats.totalCashEarned + myEntry.cashEarned,
+    },
+  };
+
+  const nextAchievements = Array.from(
+    new Set([
+      ...prevAchievements,
+      ...myEntry.unlockedAchievements,
+      ...(nextStreak >= 3 ? ['MP_WIN_STREAK_3'] : []),
+    ])
+  ).slice(0, 40);
+
+  const nextMpStats: MultiplayerStats = {
+    racesPlayed: prevMpStats.racesPlayed + 1,
+    wins: prevMpStats.wins + (won ? 1 : 0),
+    losses: prevMpStats.losses + (won ? 0 : 1),
+    podiums: prevMpStats.podiums + (podium ? 1 : 0),
+    rankedPoints: myEntry.newPoints,
+    rankTitle: myEntry.newRankTitle,
+    championshipsWon: prevMpStats.championshipsWon + (won && summary.mode === 'ranked' ? 1 : 0),
+    bestFinishStreak: Math.max(prevMpStats.bestFinishStreak, nextStreak),
+    currentStreak: nextStreak,
+  };
+
+  // Sync private + public profile + leaderboard entries
+  await syncSaveToCloud(uid, username, nextSave, nextMpStats, nextAchievements, avatarUrl);
+
+  // Record leaderboard entries for daily, weekly, and all_time
+  const winRate =
+    nextMpStats.racesPlayed > 0
+      ? Math.round((nextMpStats.wins / nextMpStats.racesPlayed) * 100)
+      : 0;
+
+  const periods: LeaderboardPeriod[] = ['daily', 'weekly', 'all_time'];
+  for (const period of periods) {
+    const periodKey = getPeriodKey(period);
+    const entryId = `${period}_${periodKey}_${uid}`;
+    const ref = doc(db, 'leaderboardEntries', entryId);
+    try {
+      const existing = await getDoc(ref);
+      const baseData = {
+        username: sanitizeFirestoreUsername(username, uid),
+        ...(avatarUrl ? { avatarUrl: avatarUrl.slice(0, 300) } : {}),
+        activeCarId: nextSave.activeCarId,
+        rankTitle: nextMpStats.rankTitle,
+        racingPoints: nextMpStats.rankedPoints,
+        wins: nextMpStats.wins,
+        losses: nextMpStats.losses,
+        totalRaces: nextMpStats.racesPlayed,
+        championshipsWon: nextSave.wonChampionships.length + nextMpStats.championshipsWon,
+        winRate,
+        updatedAt: serverTimestamp(),
+      };
+      if (!existing.exists()) {
+        await setDoc(ref, {
+          entryId,
+          uid,
+          isPublic: true,
+          period,
+          periodKey,
+          ...baseData,
+        });
+      } else {
+        await updateDoc(ref, baseData);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `leaderboardEntries/${entryId}`);
+    }
+  }
+
+  // Persist immutable race history document (ignore if already written by another finisher)
+  try {
+    const historyRef = doc(db, 'raceHistory', summary.raceId);
+    const histSnap = await getDoc(historyRef);
+    if (!histSnap.exists()) {
+      await setDoc(historyRef, {
+        raceId: summary.raceId,
+        roomId: summary.roomId,
+        mode: summary.mode,
+        environmentId: summary.environmentId,
+        laps: summary.laps,
+        winnerId: summary.winnerId,
+        participantIds: summary.results.map((r) => r.uid),
+        results: summary.results,
+        serverSignature: summary.serverSignature,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Another participant may have written the immutable race record first; ignore benign race
+  }
+
+  return { nextSave, nextMpStats, nextAchievements };
+}

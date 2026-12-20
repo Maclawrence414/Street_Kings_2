@@ -10,12 +10,15 @@ import {
   DriverPerks,
   EnvironmentDefinition,
   GameSettings,
+  MultiplayerRacerSync,
+  MultiplayerRaceSummary,
   PlayerSaveData,
   RaceConfig,
   RaceResult,
   RivalStyle,
   SectionType,
 } from '../types/game';
+import { multiplayerClient } from '../services/multiplayerClient';
 import { drawDetailedCar } from './carRenderer';
 import { BuiltTrack, buildTrack, findClosestSample, SceneryProp } from './trackGeometry';
 
@@ -96,6 +99,37 @@ interface RacerEntity {
   reversing: boolean;
   drifting: boolean;
   slipAngle: number;
+  bodyRoll: number;
+  pitch: number;
+  suspensionPhase: number;
+  hitFlash: number;
+  isRemote?: boolean;
+  connected?: boolean;
+  dnf?: boolean;
+  remoteTarget?: {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    angle: number;
+    steerAngle: number;
+    wheelSpin: number;
+    braking: boolean;
+    reversing: boolean;
+    nitroActive: boolean;
+    drifting: boolean;
+    slipAngle: number;
+    bodyRoll: number;
+    pitch: number;
+    lap: number;
+    sampleIdx: number;
+    progressDist: number;
+    finished: boolean;
+    finishTimeMs: number | null;
+    dnf: boolean;
+    connected: boolean;
+    receivedAtMs: number;
+  };
 }
 
 interface TrafficEntity {
@@ -215,6 +249,10 @@ export class RaceEngine {
   private onPauseToggle: () => void;
   private onFinish: (result: RaceResult) => void;
 
+  private mpSyncAccum = 0;
+  private mpWaitingFinished = false;
+  private mpUnsubscribes: (() => void)[] = [];
+
   constructor(
     canvas: HTMLCanvasElement,
     config: RaceConfig,
@@ -244,10 +282,21 @@ export class RaceEngine {
     this.initRacers();
     this.initTraffic();
     this.bindEvents();
+    this.bindMultiplayerEvents();
+
+    if (this.config.multiplayer) {
+      const remainSec = (this.config.multiplayer.raceStartTimeMs - Date.now()) / 1000;
+      this.countdownTimer = Math.max(0, remainSec);
+      this.raceStarted = remainSec <= 0;
+      if (this.raceStarted) {
+        this.elapsedSec = Math.max(0, -remainSec);
+      }
+    }
 
     const player = this.racers[0];
     this.camX = player.x;
     this.camY = player.y;
+    this.camZoom = 1.24;
 
     soundEngine.setVolumes(this.settings.masterVolume, this.settings.sfxVolume, this.settings.musicVolume);
     soundEngine.startEngineLoop(player.car.engineProfile);
@@ -325,8 +374,55 @@ export class RaceEngine {
         reversing: false,
         drifting: false,
         slipAngle: 0,
+        bodyRoll: 0,
+        pitch: 0,
+        suspensionPhase: Math.random() * Math.PI * 2,
+        hitFlash: 0,
       };
     };
+
+    if (this.config.multiplayer) {
+      const mp = this.config.multiplayer;
+      const sortedParts = [...mp.participants].sort((a, b) => a.gridSlot - b.gridSlot);
+      const localPart = sortedParts.find((p) => p.uid === mp.localUid);
+      const localSlot = localPart ? localPart.gridSlot : 0;
+
+      const player = makeRacer(
+        mp.localUid,
+        localPart?.username || 'You',
+        true,
+        playerCar,
+        playerCustom,
+        playerStats,
+        localSlot,
+        'precision',
+        1
+      );
+      player.connected = true;
+      this.racers.push(player);
+
+      for (const part of sortedParts) {
+        if (part.uid === mp.localUid) continue;
+        const rCar = CARS.find((c) => c.id === part.carId) || CARS[0];
+        const rStats = computeEffectiveStats(rCar, part.upgrades || DEFAULT_UPGRADES);
+        const rCustom = part.carCustom || createDefaultCustomization(rCar);
+        const remote = makeRacer(
+          part.uid,
+          part.username,
+          false,
+          rCar,
+          rCustom,
+          rStats,
+          part.gridSlot,
+          'precision',
+          1
+        );
+        remote.isRemote = true;
+        remote.connected = part.connected;
+        this.racers.push(remote);
+      }
+      return;
+    }
 
     const player = makeRacer(
       'player',
@@ -432,7 +528,7 @@ export class RaceEngine {
   }
 
   private initTraffic(): void {
-    if (this.config.mode === 'time_trial' || this.config.mode === 'drift_challenge') return;
+    if (this.config.multiplayer || this.config.mode === 'time_trial' || this.config.mode === 'drift_challenge') return;
     let density = this.env.trafficDensity;
     if (this.config.mode === 'traffic_challenge') density = 0.95;
 
@@ -542,7 +638,7 @@ export class RaceEngine {
       this.lastTimestamp = now;
       const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-      if (!this.paused) {
+      if (!this.paused || this.config.multiplayer) {
         this.update(dt);
       }
       this.render();
@@ -553,7 +649,7 @@ export class RaceEngine {
 
   public setPaused(p: boolean): void {
     this.paused = p;
-    if (p) {
+    if (p && !this.config.multiplayer) {
       soundEngine.updateEngine(0.1, this.racers[0].car.engineProfile, 0, false, false);
     }
   }
@@ -564,6 +660,10 @@ export class RaceEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    for (const unsub of this.mpUnsubscribes) {
+      unsub();
+    }
+    this.mpUnsubscribes = [];
     soundEngine.stopEngineLoop();
     soundEngine.stopRaceMusic();
   }
@@ -626,16 +726,58 @@ export class RaceEngine {
     // Update all racers
     for (const r of this.racers) {
       if (r.eliminated || r.finished) {
-        r.vx *= 0.96;
-        r.vy *= 0.96;
-        r.x += r.vx * dt;
-        r.y += r.vy * dt;
+        if (r.isRemote && r.remoteTarget) {
+          this.updateRemoteInterpolation(r, dt);
+        } else {
+          r.vx *= 0.96;
+          r.vy *= 0.96;
+          r.x += r.vx * dt;
+          r.y += r.vy * dt;
+        }
         continue;
       }
       if (r.isPlayer) {
-        this.updatePlayerPhysics(r, dt);
+        if (this.config.multiplayer && this.paused) {
+          this.stepCarPhysics(r, dt, false, true, 0, false, false);
+        } else {
+          this.updatePlayerPhysics(r, dt);
+        }
+      } else if (r.isRemote) {
+        this.updateRemoteInterpolation(r, dt);
       } else {
         this.updateAiPhysics(r, dt);
+      }
+    }
+
+    // Send authoritative 20Hz client telemetry in multiplayer
+    if (this.config.multiplayer) {
+      this.mpSyncAccum += dt;
+      if (this.mpSyncAccum >= 0.05) {
+        this.mpSyncAccum = 0;
+        const p = this.racers[0];
+        multiplayerClient.sendRaceState({
+          roomId: this.config.multiplayer.roomId,
+          x: p.x,
+          y: p.y,
+          vx: p.vx,
+          vy: p.vy,
+          angle: p.angle,
+          steerAngle: p.steerAngle,
+          wheelSpin: p.wheelSpin,
+          braking: p.braking,
+          reversing: p.reversing,
+          nitroActive: p.nitroActive,
+          drifting: p.drifting,
+          slipAngle: p.slipAngle,
+          bodyRoll: p.bodyRoll,
+          pitch: p.pitch,
+          lap: p.lap,
+          sampleIdx: p.sampleIdx,
+          sampleCount: this.track.samples.length,
+          progressDist: p.progressDist,
+          topSpeedKmh: this.topSpeedKmh,
+          finished: p.finished,
+        });
       }
     }
 
@@ -660,7 +802,7 @@ export class RaceEngine {
     this.camX += (targetCamX - this.camX) * Math.min(1, dt * 9.5);
     this.camY += (targetCamY - this.camY) * Math.min(1, dt * 9.5);
 
-    const targetZoom = player.nitroActive ? 0.81 : Math.max(0.88, 1.05 - (speed / 780) * 0.16);
+    const targetZoom = player.nitroActive ? 1.04 : Math.max(1.1, 1.28 - (speed / 780) * 0.17);
     this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 5.2);
 
     if (this.shakeMag > 0) {
@@ -856,9 +998,10 @@ export class RaceEngine {
 
     // Instant Nitro activation (works immediately on press, scaled by driver nitro duration & recharge perks)
     const wasNitro = r.nitroActive;
+    const nitroAllowed = this.config.multiplayer ? this.config.multiplayer.nitroAllowed : true;
     const drainRate = r.isPlayer ? 20 / Math.max(0.5, 1 + this.playerPerks.nitroDurationPct / 100) : 20;
     const rechargeRate = r.isPlayer ? 3.8 * (1 + this.playerPerks.nitroRechargePct / 100) : 3.8;
-    if (wantNitro && r.nitro > 1.5 && !brake) {
+    if (nitroAllowed && wantNitro && r.nitro > 1.5 && !brake) {
       r.nitroActive = true;
       r.nitro = Math.max(0, r.nitro - dt * drainRate);
       if (!wasNitro && r.isPlayer) {
@@ -916,6 +1059,7 @@ export class RaceEngine {
       // Deflect velocity inward & spawn sparks
       const impact = Math.abs(r.vx * s.nx + r.vy * s.ny);
       if (impact > 95) {
+        r.hitFlash = Math.min(1, impact / 220);
         this.spawnSparks(r.x, r.y, Math.min(10, Math.floor(impact / 28)));
         if (r.isPlayer) {
           soundEngine.playCollision(Math.min(0.85, impact / 320));
@@ -1007,6 +1151,23 @@ export class RaceEngine {
     while (slip < -Math.PI) slip += Math.PI * 2;
     r.slipAngle = speedMag > 80 ? slip : 0;
     r.drifting = speedMag > 135 && (handbrake || Math.abs(r.slipAngle) > 0.22);
+
+    // Suspension Weight Transfer: Body Roll, Squat/Dive & Road Ripple
+    const speedNorm = Math.min(1, speedMag / 560);
+    const clampedSlip = Math.max(-0.9, Math.min(0.9, r.slipAngle));
+    const targetRoll = Math.max(-1, Math.min(1, -(steerInput * speedNorm * 0.72 + clampedSlip * 0.85)));
+    r.bodyRoll += (targetRoll - r.bodyRoll) * Math.min(1, dt * 11);
+
+    const targetPitch = r.braking
+      ? 0.95
+      : r.nitroActive
+        ? -0.95
+        : effectiveDrive && fwdSpeed < topCap * 0.88
+          ? -0.45
+          : 0;
+    r.pitch += (targetPitch - r.pitch) * Math.min(1, dt * 9.5);
+    r.suspensionPhase += dt * (4 + speedNorm * 22);
+    r.hitFlash = Math.max(0, r.hitFlash - dt * 5.2);
 
     // Emit tire smoke, skidmarks, water spray, gravel dust
     if (this.settings.particleQuality !== 'low') {
@@ -1130,15 +1291,16 @@ export class RaceEngine {
 
   private handleCollisions(dt: number): void {
     // Racer vs Racer
-    for (let i = 0; i < this.racers.length; i++) {
+    const collisionsAllowed = this.config.multiplayer ? this.config.multiplayer.collisionsEnabled : true;
+    for (let i = 0; collisionsAllowed && i < this.racers.length; i++) {
       for (let j = i + 1; j < this.racers.length; j++) {
         const a = this.racers[i];
         const b = this.racers[j];
-        if (a.eliminated || b.eliminated) continue;
+        if (a.eliminated || b.eliminated || a.dnf || b.dnf) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy);
-        const minDist = 40;
+        const minDist = 44;
         if (dist > 0 && dist < minDist) {
           const nx = dx / dist;
           const ny = dy / dist;
@@ -1160,6 +1322,8 @@ export class RaceEngine {
 
             const impact = Math.abs(velAlong);
             if (impact > 55) {
+              a.hitFlash = 1;
+              b.hitFlash = 1;
               this.spawnSparks((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 8);
               if (a.isPlayer || b.isPlayer) {
                 soundEngine.playCollision(Math.min(1, impact / 250));
@@ -1180,7 +1344,7 @@ export class RaceEngine {
         const dx = r.x - t.x;
         const dy = r.y - t.y;
         const dist = Math.hypot(dx, dy);
-        const minDist = t.kind === 'truck' ? 46 : 38;
+        const minDist = t.kind === 'truck' || t.kind === 'bus' ? 49 : 41;
         if (dist > 0 && dist < minDist) {
           const nx = dx / dist;
           const ny = dy / dist;
@@ -1196,6 +1360,7 @@ export class RaceEngine {
           t.nearMissedCooldown = 2.0;
 
           if (relSpeed > 65) {
+            r.hitFlash = 1;
             this.spawnSparks((r.x + t.x) * 0.5, (r.y + t.y) * 0.5, 11);
             if (r.isPlayer) {
               soundEngine.playCollision(Math.min(1, relSpeed / 260));
@@ -1301,10 +1466,18 @@ export class RaceEngine {
 
     // Check finish condition for racers
     for (const r of active) {
-      if (!r.finished && r.lap > this.config.laps) {
+      if (!r.finished && !r.isRemote && r.lap > this.config.laps) {
         r.finished = true;
         r.finishTime = this.elapsedSec;
       }
+    }
+
+    if (this.config.multiplayer) {
+      if (player.finished && !this.mpWaitingFinished) {
+        this.mpWaitingFinished = true;
+        this.showBanner(`FINISHED P${playerPos} · WAITING FOR SERVER`);
+      }
+      return;
     }
 
     const remainingActive = this.racers.filter((r) => !r.eliminated);
@@ -1540,15 +1713,18 @@ export class RaceEngine {
       this.renderTrafficCar(ctx, t);
     }
 
-    // 6. Racing Cars (AI + Player)
+    // 6. Racing Cars (AI + Player) — Showroom-grade detail at crisp 1.12x road proportions
     const nowSec = performance.now() * 0.001;
-    const lightIntensity = this.env.isNight ? 0.36 : 0.12;
+    const lightIntensity = this.env.isNight ? 0.38 : 0.14;
     for (const r of this.racers) {
       if (r.eliminated) continue;
       const spd = Math.hypot(r.vx, r.vy);
+      const spdNorm = Math.min(1, spd / 560);
+      const bounce = Math.sin(r.suspensionPhase) * spdNorm * 0.45;
       ctx.save();
       ctx.translate(r.x, r.y);
       ctx.rotate(r.angle);
+      ctx.scale(1.12, 1.12);
       drawDetailedCar(ctx, r.car, r.custom, {
         steerAngle: r.steerAngle,
         wheelSpin: r.wheelSpin,
@@ -1558,24 +1734,29 @@ export class RaceEngine {
         headlightsOn: this.env.isNight || this.env.id === 'tunnel' || r.nitroActive,
         lightIntensity,
         durabilityRatio: r.durability / r.maxDurability,
-        throttleVib: spd > 20 ? 0.4 : 0.25,
-        speedNorm: Math.min(1, spd / 560),
+        throttleVib: spd > 20 ? 0.38 : 0.22,
+        speedNorm: spdNorm,
+        bodyRoll: r.bodyRoll,
+        pitch: r.pitch,
+        suspensionBounce: bounce,
+        hitFlash: r.hitFlash,
         timeSec: nowSec,
       });
       ctx.restore();
 
-      // Clean floating nametag above rival/AI racers
+      // Clean floating nametag above rival/AI/online racers
       if (!r.isPlayer) {
+        const label = r.isRemote && !r.connected ? `${r.name} (RECONNECTING)` : r.isRemote && r.dnf ? `${r.name} (DNF)` : r.name;
         ctx.save();
         ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(11, 13, 17, 0.72)';
-        const tw = ctx.measureText(r.name).width + 12;
+        ctx.fillStyle = r.isRemote && !r.connected ? 'rgba(127, 29, 29, 0.85)' : 'rgba(11, 13, 17, 0.78)';
+        const tw = ctx.measureText(label).width + 14;
         ctx.beginPath();
-        ctx.roundRect(r.x - tw * 0.5, r.y - 44, tw, 18, 4);
+        ctx.roundRect(r.x - tw * 0.5, r.y - 50, tw, 18, 4);
         ctx.fill();
-        ctx.fillStyle = '#F3F4F6';
-        ctx.fillText(r.name, r.x, r.y - 31);
+        ctx.fillStyle = r.isRemote ? '#FCD34D' : '#F3F4F6';
+        ctx.fillText(label, r.x, r.y - 37);
         ctx.restore();
       }
     }
@@ -2354,5 +2535,192 @@ export class RaceEngine {
       }
       ctx.restore();
     }
+  }
+
+  private bindMultiplayerEvents(): void {
+    const mp = this.config.multiplayer;
+    if (!mp) return;
+
+    const unsubSync = multiplayerClient.onRaceSync((syncs: MultiplayerRacerSync[]) => {
+      const now = Date.now();
+      for (const s of syncs) {
+        if (s.uid === mp.localUid) continue;
+        const r = this.racers.find((item) => item.id === s.uid);
+        if (!r) continue;
+        r.connected = s.connected;
+        r.dnf = s.dnf;
+        if (s.dnf) {
+          r.eliminated = true;
+        }
+        r.remoteTarget = {
+          x: s.x,
+          y: s.y,
+          vx: s.vx,
+          vy: s.vy,
+          angle: s.angle,
+          steerAngle: s.steerAngle,
+          wheelSpin: s.wheelSpin,
+          braking: s.braking,
+          reversing: s.reversing,
+          nitroActive: s.nitroActive,
+          drifting: s.drifting,
+          slipAngle: s.slipAngle,
+          bodyRoll: s.bodyRoll,
+          pitch: s.pitch,
+          lap: s.lap,
+          sampleIdx: s.sampleIdx,
+          progressDist: s.progressDist,
+          finished: s.finished,
+          finishTimeMs: s.finishTimeMs,
+          dnf: s.dnf,
+          connected: s.connected,
+          receivedAtMs: now,
+        };
+      }
+    });
+
+    const unsubCorrect = multiplayerClient.onRaceCorrection((patch) => {
+      const p = this.racers[0];
+      if (!p) return;
+      p.x = patch.x;
+      p.y = patch.y;
+      p.vx = patch.vx;
+      p.vy = patch.vy;
+      p.lap = Math.max(1, patch.lap);
+      p.progressDist = patch.progressDist;
+    });
+
+    const unsubFinish = multiplayerClient.onRaceFinished((summary: MultiplayerRaceSummary) => {
+      this.finishMultiplayerRace(summary);
+    });
+
+    this.mpUnsubscribes.push(unsubSync, unsubCorrect, unsubFinish);
+  }
+
+  private updateRemoteInterpolation(r: RacerEntity, dt: number): void {
+    const t = r.remoteTarget;
+    if (!t) return;
+
+    const ageSec = Math.min(0.18, Math.max(0, (Date.now() - t.receivedAtMs) / 1000));
+    const predX = t.x + t.vx * ageSec;
+    const predY = t.y + t.vy * ageSec;
+
+    const jumpDist = Math.hypot(predX - r.x, predY - r.y);
+    if (jumpDist > 420) {
+      r.x = predX;
+      r.y = predY;
+    } else {
+      const alpha = Math.min(1, dt * 16);
+      r.x += (predX - r.x) * alpha;
+      r.y += (predY - r.y) * alpha;
+    }
+
+    r.vx += (t.vx - r.vx) * Math.min(1, dt * 14);
+    r.vy += (t.vy - r.vy) * Math.min(1, dt * 14);
+
+    let angleDiff = t.angle - r.angle;
+    while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+    while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+    r.angle += angleDiff * Math.min(1, dt * 16);
+
+    r.steerAngle += (t.steerAngle - r.steerAngle) * Math.min(1, dt * 18);
+    r.wheelSpin += Math.hypot(r.vx, r.vy) * dt * 0.08;
+    r.braking = t.braking;
+    r.reversing = t.reversing;
+    r.nitroActive = t.nitroActive;
+    r.drifting = t.drifting;
+    r.slipAngle = t.slipAngle;
+    r.bodyRoll += (t.bodyRoll - r.bodyRoll) * Math.min(1, dt * 12);
+    r.pitch += (t.pitch - r.pitch) * Math.min(1, dt * 12);
+    r.lap = t.lap;
+    r.sampleIdx = t.sampleIdx;
+    r.progressDist = t.progressDist;
+    r.finished = t.finished;
+    r.finishTime = t.finishTimeMs !== null ? t.finishTimeMs / 1000 : r.finishTime;
+    r.suspensionPhase += dt * (4 + Math.min(1, Math.hypot(r.vx, r.vy) / 560) * 22);
+    r.hitFlash = Math.max(0, r.hitFlash - dt * 5.2);
+
+    if (this.settings.particleQuality !== 'low') {
+      const fwdX = Math.cos(r.angle);
+      const fwdY = Math.sin(r.angle);
+      const rearX = r.x - fwdX * (r.car.chassis.length * 0.36);
+      const rearY = r.y - fwdY * (r.car.chassis.length * 0.36);
+      if (r.drifting && Math.random() < 0.45) {
+        this.particles.push({
+          x: rearX + (Math.random() - 0.5) * 14,
+          y: rearY + (Math.random() - 0.5) * 14,
+          vx: -r.vx * 0.1 + (Math.random() - 0.5) * 20,
+          vy: -r.vy * 0.1 + (Math.random() - 0.5) * 20,
+          size: 5 + Math.random() * 5,
+          grow: 20,
+          alpha: 0.4,
+          life: 0.45,
+          maxLife: 0.45,
+          color: '#E5E7EB',
+          kind: 'smoke',
+        });
+      }
+      if (r.nitroActive && Math.random() < 0.65) {
+        this.particles.push({
+          x: rearX - fwdX * 12 + (Math.random() - 0.5) * 10,
+          y: rearY - fwdY * 12 + (Math.random() - 0.5) * 10,
+          vx: -fwdX * 200,
+          vy: -fwdY * 200,
+          size: 3.5,
+          grow: -3,
+          alpha: 0.85,
+          life: 0.2,
+          maxLife: 0.2,
+          color: '#38BDF8',
+          kind: 'spark',
+        });
+      }
+    }
+  }
+
+  private finishMultiplayerRace(summary: MultiplayerRaceSummary): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    cancelAnimationFrame(this.rafId);
+    for (const unsub of this.mpUnsubscribes) {
+      unsub();
+    }
+    this.mpUnsubscribes = [];
+    soundEngine.stopEngineLoop();
+    soundEngine.stopRaceMusic();
+
+    const localUid = this.config.multiplayer?.localUid || '';
+    const myEntry = summary.results.find((r) => r.uid === localUid) || summary.results[0];
+    const won = Boolean(myEntry && !myEntry.dnf && myEntry.position === 1);
+    soundEngine.playVictory(won);
+
+    const bonusReasons: { label: string; amount: number }[] = myEntry
+      ? [
+          {
+            label: won ? 'Multiplayer Victory Purse' : `Finished P${myEntry.position} Purse`,
+            amount: myEntry.cashEarned,
+          },
+        ]
+      : [];
+
+    this.onFinish({
+      finished: true,
+      won,
+      position: myEntry?.position || 1,
+      totalRacers: summary.results.length,
+      totalTimeSec: myEntry?.finishTimeMs ? myEntry.finishTimeMs / 1000 : this.elapsedSec,
+      bestLapSec: this.bestLapSec,
+      driftScore: Math.round(this.totalDriftScore),
+      nearMisses: this.nearMisses,
+      overtakes: this.overtakes,
+      topSpeedKmh: Math.max(this.topSpeedKmh, myEntry?.topSpeedKmh || 0),
+      cashEarned: myEntry?.cashEarned || 0,
+      repEarned: myEntry?.repEarned || 0,
+      xpEarned: myEntry?.xpEarned || 0,
+      bonusReasons,
+      eliminated: myEntry?.dnf || false,
+      medal: won ? 'Gold' : myEntry?.position === 2 ? 'Silver' : myEntry?.position === 3 ? 'Bronze' : 'None',
+      multiplayerSummary: summary,
+    });
   }
 }

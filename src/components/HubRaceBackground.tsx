@@ -242,7 +242,7 @@ export function HubRaceBackground() {
       const lookY = lead.y + Math.sin(lead.angle) * 130;
       camX += (lookX - camX) * Math.min(1, dt * 3.4);
       camY += (lookY - camY) * Math.min(1, dt * 3.4);
-      const desiredZoom = lead.nitroTimer > 0 ? 0.69 : 0.77;
+      const desiredZoom = lead.nitroTimer > 0 ? 0.78 : 0.86;
       camZoom += (desiredZoom - camZoom) * Math.min(1, dt * 1.8);
     };
 
@@ -410,12 +410,13 @@ export function HubRaceBackground() {
         ctx.restore();
       }
 
-      // Racing pack with headlights, neon underglow & nitro exhaust flames
+      // Racing pack with headlights, neon underglow, suspension lean & nitro exhaust flames
       for (const r of racers) {
         if (Math.abs(r.x - camX) > viewHalfW || Math.abs(r.y - camY) > viewHalfH) continue;
         ctx.save();
         ctx.translate(r.x, r.y);
         ctx.rotate(r.angle);
+        ctx.scale(1.08, 1.08);
         drawDetailedCar(ctx, r.car, r.custom, {
           steerAngle: r.steerAngle,
           wheelSpin: r.wheelSpin,
@@ -425,8 +426,11 @@ export function HubRaceBackground() {
           headlightsOn: true,
           lightIntensity: 0.42,
           durabilityRatio: 1,
-          throttleVib: 0.35,
+          throttleVib: 0.32,
           speedNorm: 0.8,
+          bodyRoll: Math.max(-1, Math.min(1, -r.slipAngle * 1.8)),
+          pitch: r.nitroTimer > 0 ? -0.75 : 0,
+          suspensionBounce: Math.sin(nowSec * 14 + r.wheelSpin) * 0.3,
           timeSec: nowSec,
         });
         ctx.restore();

@@ -14,6 +14,7 @@ interface RaceViewProps {
   onCompleteRace: (config: RaceConfig, result: RaceResult) => RaceResult;
   onNextChampionshipRound: (nextConfig: RaceConfig) => void;
   onExitToHub: () => void;
+  onReturnToLobby?: () => void;
 }
 
 function formatTime(sec: number): string {
@@ -30,6 +31,7 @@ export function RaceView({
   onCompleteRace,
   onNextChampionshipRound,
   onExitToHub,
+  onReturnToLobby,
 }: RaceViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RaceEngine | null>(null);
@@ -572,7 +574,7 @@ export function RaceView({
             <div className="flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 text-amber-400 font-bold tracking-wide">
                 <Swords className="w-4 h-4" />
-                STREET KING 2 · RIVAL SHOWDOWN
+                STREET KINGS 2 · RIVAL SHOWDOWN
               </span>
               <span className="text-slate-300 font-mono-tabular">
                 {env.city} · {env.name}
@@ -637,8 +639,18 @@ export function RaceView({
         <div className="absolute inset-0 z-30 bg-[#0B0D11]/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#131720] border border-white/10 rounded-xl p-6 space-y-5">
             <div>
-              <p className="text-xs text-amber-400">STREET KING 2 · {env.name}</p>
-              <h2 className="font-display text-3xl font-extrabold text-white">Race Paused</h2>
+              <p className="text-xs text-amber-400">
+                STREET KINGS 2 · {env.name}
+                {config.multiplayer ? ' · LIVE MULTIPLAYER' : ''}
+              </p>
+              <h2 className="font-display text-3xl font-extrabold text-white">
+                {config.multiplayer ? 'Match Menu' : 'Race Paused'}
+              </h2>
+              {config.multiplayer && (
+                <p className="text-xs text-slate-400 mt-1">
+                  Live race stays active while menu is open. Leaving forfeits match rewards.
+                </p>
+              )}
             </div>
 
             <div className="space-y-2.5">
@@ -650,14 +662,16 @@ export function RaceView({
                 <Play className="w-4 h-4 fill-current" />
                 <span>Resume Race</span>
               </button>
-              <button
-                type="button"
-                onClick={handleRestart}
-                className="w-full py-3 rounded-lg bg-[#1A202C] hover:bg-[#232B3A] text-white font-semibold text-sm border border-white/10 flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Restart</span>
-              </button>
+              {!config.multiplayer && (
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  className="w-full py-3 rounded-lg bg-[#1A202C] hover:bg-[#232B3A] text-white font-semibold text-sm border border-white/10 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Restart</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -666,7 +680,7 @@ export function RaceView({
                 }}
                 className="w-full py-3 rounded-lg bg-transparent hover:bg-white/5 text-slate-300 font-semibold text-sm border border-white/10 cursor-pointer"
               >
-                Quit to Hub
+                {config.multiplayer ? 'Leave Online Race' : 'Quit to Hub'}
               </button>
             </div>
           </div>
@@ -680,7 +694,7 @@ export function RaceView({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-medium text-amber-400">
-                  STREET KING 2 · {env.name} · {config.mode.replace('_', ' ').toUpperCase()}
+                  STREET KINGS 2 · {env.name} · {config.mode.replace('_', ' ').toUpperCase()}
                 </p>
                 <h2 className="font-display text-4xl font-extrabold text-white mt-0.5">
                   {result.eliminated
@@ -727,6 +741,46 @@ export function RaceView({
               </div>
             </div>
 
+            {/* Multiplayer Authoritative Standings Table */}
+            {result.multiplayerSummary && (
+              <div className="space-y-2 border-t border-white/10 pt-4">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Final Online Standings</span>
+                  <span className="font-mono-tabular uppercase">
+                    {result.multiplayerSummary.mode.replace('_', ' ')}
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {result.multiplayerSummary.results.map((entry) => {
+                    const isLocal = entry.uid === config.multiplayer?.localUid;
+                    return (
+                      <div
+                        key={entry.uid}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs border ${
+                          isLocal
+                            ? 'bg-amber-500/12 border-amber-500/40 text-white'
+                            : 'bg-[#0B0D11]/80 border-white/8 text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono-tabular font-bold text-amber-400 w-5">P{entry.position}</span>
+                          <span className="font-semibold truncate">{entry.username}</span>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0 font-mono-tabular">
+                          <span className={entry.pointsDelta >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                            {entry.pointsDelta >= 0 ? `+${entry.pointsDelta}` : entry.pointsDelta} PTS
+                          </span>
+                          <span className="text-slate-200 w-16 text-right">
+                            {entry.dnf || entry.finishTimeMs === null ? 'DNF' : formatTime(entry.finishTimeMs / 1000)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Earnings Breakdown */}
             <div className="space-y-2 border-t border-white/10 pt-4">
               {result.bonusReasons.map((b) => (
@@ -745,7 +799,18 @@ export function RaceView({
 
             {/* Action Buttons */}
             <div className="flex flex-wrap gap-3 pt-1">
-              {championshipNextConfig ? (
+              {result.multiplayerSummary && onReturnToLobby ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick(780);
+                    onReturnToLobby();
+                  }}
+                  className="flex-1 py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer whitespace-nowrap"
+                >
+                  Return to Lobby
+                </button>
+              ) : championshipNextConfig ? (
                 <button
                   type="button"
                   onClick={() => {

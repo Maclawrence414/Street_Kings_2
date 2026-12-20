@@ -366,6 +366,15 @@ export interface RaceConfig {
   championshipId?: string;
   championshipRoundIndex?: number;
   championshipStandings?: Record<string, number>;
+  multiplayer?: {
+    roomId: string;
+    mode: MultiplayerModeId;
+    localUid: string;
+    participants: MultiplayerParticipant[];
+    raceStartTimeMs: number;
+    nitroAllowed: boolean;
+    collisionsEnabled: boolean;
+  };
 }
 
 export interface RaceResult {
@@ -388,4 +397,197 @@ export interface RaceResult {
   championshipComplete?: boolean;
   championshipRank?: number;
   trophyAwarded?: string;
+  multiplayerSummary?: MultiplayerRaceSummary;
 }
+
+export type MultiplayerModeId =
+  | 'quick_match'
+  | 'private_room'
+  | 'public_room'
+  | 'friend_race'
+  | 'ranked'
+  | 'custom';
+
+export type RoomVisibility = 'public' | 'private';
+export type RoomStatus = 'waiting' | 'countdown' | 'racing' | 'finished';
+
+export interface MultiplayerStats {
+  racesPlayed: number;
+  wins: number;
+  losses: number;
+  podiums: number;
+  rankedPoints: number;
+  rankTitle: string;
+  championshipsWon: number;
+  bestFinishStreak: number;
+  currentStreak: number;
+}
+
+export interface MultiplayerParticipant {
+  uid: string;
+  username: string;
+  avatarUrl?: string;
+  carId: string;
+  carCustom: CarCustomization;
+  upgrades: CarUpgrades;
+  driverId: string;
+  driverCustomization: DriverCustomization;
+  rankTitle: string;
+  racingPoints: number;
+  ready: boolean;
+  connected: boolean;
+  isHost: boolean;
+  gridSlot: number;
+  pingMs: number;
+}
+
+export interface MultiplayerRoomSettings {
+  name: string;
+  mode: MultiplayerModeId;
+  visibility: RoomVisibility;
+  environmentId: EnvironmentId;
+  laps: number;
+  maxPlayers: number;
+  nitroAllowed: boolean;
+  collisionsEnabled: boolean;
+}
+
+export interface MultiplayerRoomState {
+  roomId: string;
+  code: string;
+  hostId: string;
+  status: RoomStatus;
+  settings: MultiplayerRoomSettings;
+  participants: MultiplayerParticipant[];
+  invitedUids: string[];
+  raceStartTimeMs?: number;
+  createdAtMs: number;
+}
+
+export interface MultiplayerRacerSync {
+  uid: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  steerAngle: number;
+  wheelSpin: number;
+  braking: boolean;
+  reversing: boolean;
+  nitroActive: boolean;
+  drifting: boolean;
+  slipAngle: number;
+  bodyRoll: number;
+  pitch: number;
+  lap: number;
+  sampleIdx: number;
+  progressDist: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  dnf: boolean;
+  connected: boolean;
+  position: number;
+  topSpeedKmh: number;
+  serverTimeMs: number;
+}
+
+export interface MultiplayerFinishEntry {
+  uid: string;
+  username: string;
+  carId: string;
+  position: number;
+  finishTimeMs: number | null;
+  dnf: boolean;
+  topSpeedKmh: number;
+  cashEarned: number;
+  repEarned: number;
+  xpEarned: number;
+  pointsDelta: number;
+  newPoints: number;
+  newRankTitle: string;
+  unlockedAchievements: string[];
+  unlockedCosmetic?: string;
+}
+
+export interface MultiplayerRaceSummary {
+  raceId: string;
+  roomId: string;
+  mode: MultiplayerModeId;
+  environmentId: EnvironmentId;
+  laps: number;
+  winnerId: string;
+  results: MultiplayerFinishEntry[];
+  serverSignature: string;
+  finishedAtMs: number;
+}
+
+export interface PublicProfileData {
+  uid: string;
+  isPublic: true;
+  username: string;
+  usernameLower: string;
+  avatarUrl?: string;
+  activeCarId: string;
+  activeCarName: string;
+  carCustom: CarCustomization;
+  activeDriverId: string;
+  driverCustomization: DriverCustomization;
+  favoriteVehicle: string;
+  rankTitle: string;
+  racingPoints: number;
+  wins: number;
+  losses: number;
+  totalRaces: number;
+  championshipsWon: number;
+  achievements: string[];
+  level: number;
+  reputation: number;
+  isOnline: boolean;
+  currentRoomId?: string;
+}
+
+export interface FriendRecord {
+  id: string;
+  userIds: string[];
+  requesterId: string;
+  recipientId: string;
+  requesterName?: string;
+  recipientName?: string;
+  status: 'pending' | 'accepted';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type LeaderboardPeriod = 'daily' | 'weekly' | 'all_time';
+
+export interface LeaderboardRecord {
+  entryId: string;
+  uid: string;
+  isPublic: true;
+  period: LeaderboardPeriod;
+  periodKey: string;
+  username: string;
+  avatarUrl?: string;
+  activeCarId: string;
+  rankTitle: string;
+  racingPoints: number;
+  wins: number;
+  losses: number;
+  totalRaces: number;
+  championshipsWon: number;
+  winRate: number;
+}
+
+export interface RoomInviteNotice {
+  inviteId: string;
+  roomId: string;
+  roomCode: string;
+  roomName: string;
+  mode: MultiplayerModeId;
+  environmentId: EnvironmentId;
+  fromUid: string;
+  fromName: string;
+  sentAtMs: number;
+}
+

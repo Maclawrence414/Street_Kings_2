@@ -261,7 +261,7 @@ export const RIVALS: RivalDefinition[] = [
     rewardCash: 50000,
     rewardRep: 2500,
     bio: 'Undefeated for four straight years. Commands the carbon Apex Hyper-1 with ruthless precision on the Dubai Skyway.',
-    history: 'Reigning champion of STREET KING 2 who built the underground syndicate from the ground up.',
+    history: 'Reigning champion of STREET KINGS 2 who built the underground syndicate from the ground up.',
     quote: 'There is only one crown on these streets. Come take it.',
     portraitUrl: '/src/assets/images/rival_king_portrait_1797698956484.jpg',
   },
@@ -417,7 +417,7 @@ export const CAREER_EVENTS: CareerEvent[] = [
     id: 'career_11',
     chapter: 4,
     title: 'The Throne',
-    subtitle: 'Street King 2 Finale vs. The King',
+    subtitle: 'Street Kings 2 Finale vs. The King',
     mode: 'rival_battle',
     environmentId: 'highway',
     laps: 5,
@@ -426,7 +426,7 @@ export const CAREER_EVENTS: CareerEvent[] = [
     rewardCash: 60000,
     rewardRep: 2800,
     rivalId: 'king_kross',
-    description: 'Defeat Viktor Kross on the Dubai Skyway to claim the undisputed STREET KING 2 crown.',
+    description: 'Defeat Viktor Kross on the Dubai Skyway to claim the undisputed STREET KINGS 2 crown.',
   },
 ];
 
@@ -465,7 +465,7 @@ export const CHAMPIONSHIPS: ChampionshipDefinition[] = [
   },
   {
     id: 'champ_kings_grand_prix',
-    name: 'Street King 2 Grand Prix',
+    name: 'Street Kings 2 Grand Prix',
     trophyName: 'Gold Crown Championship',
     tier: 'Street King',
     requiredRep: 2800,

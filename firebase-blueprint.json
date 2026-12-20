@@ -1,0 +1,177 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private player progression, currency, garage, driver loadouts, and settings isolated to the account owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\- ]+$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_\\- ]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "cash": { "type": "number" },
+        "reputation": { "type": "number" },
+        "xp": { "type": "number" },
+        "level": { "type": "number" },
+        "activeCarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeDriverId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownedCars": { "type": "object" },
+        "unlockedDrivers": { "type": "array" },
+        "driverCustomization": { "type": "object" },
+        "defeatedRivals": { "type": "array" },
+        "completedCareerEvents": { "type": "array" },
+        "wonChampionships": { "type": "array" },
+        "bestLapTimes": { "type": "object" },
+        "bestDriftScores": { "type": "object" },
+        "unlockedCosmetics": { "type": "array" },
+        "achievements": { "type": "array" },
+        "stats": { "type": "object" },
+        "multiplayerStats": { "type": "object" },
+        "settings": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "usernameLower", "cash", "reputation", "xp", "level", "activeCarId", "activeDriverId", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public racer card without PII showing vehicle appearance, driver build, rank, multiplayer stats, and online state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublic": { "type": "boolean" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\- ]+$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_\\- ]+$" },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "activeCarId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeCarName": { "type": "string", "maxLength": 80 },
+        "carCustom": { "type": "object" },
+        "activeDriverId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverCustomization": { "type": "object" },
+        "favoriteVehicle": { "type": "string", "maxLength": 80 },
+        "rankTitle": { "type": "string", "maxLength": 40 },
+        "racingPoints": { "type": "number" },
+        "wins": { "type": "number" },
+        "losses": { "type": "number" },
+        "totalRaces": { "type": "number" },
+        "championshipsWon": { "type": "number" },
+        "achievements": { "type": "array" },
+        "level": { "type": "number" },
+        "reputation": { "type": "number" },
+        "isOnline": { "type": "boolean" },
+        "currentRoomId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "isPublic", "username", "usernameLower", "activeCarId", "activeDriverId", "rankTitle", "racingPoints", "wins", "losses", "totalRaces", "championshipsWon", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Bidirectional friendship or pending request between two player UIDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userIds": { "type": "array" },
+        "requesterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "status": { "type": "string", "enum": ["pending", "accepted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userIds", "requesterId", "recipientId", "status", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Daily, weekly, or all-time multiplayer leaderboard standing without PII.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublic": { "type": "boolean" },
+        "period": { "type": "string", "enum": ["daily", "weekly", "all_time"] },
+        "periodKey": { "type": "string", "maxLength": 24 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24 },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "activeCarId": { "type": "string", "maxLength": 64 },
+        "rankTitle": { "type": "string", "maxLength": 40 },
+        "racingPoints": { "type": "number" },
+        "wins": { "type": "number" },
+        "losses": { "type": "number" },
+        "totalRaces": { "type": "number" },
+        "championshipsWon": { "type": "number" },
+        "winRate": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "uid", "isPublic", "period", "periodKey", "username", "racingPoints", "wins", "losses", "totalRaces", "championshipsWon", "winRate", "updatedAt"]
+    },
+    "RaceHistoryRecord": {
+      "title": "RaceHistoryRecord",
+      "description": "Server-validated multiplayer race completion log and reward ledger.",
+      "type": "object",
+      "properties": {
+        "raceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "maxLength": 32 },
+        "environmentId": { "type": "string", "maxLength": 32 },
+        "laps": { "type": "number" },
+        "winnerId": { "type": "string", "maxLength": 128 },
+        "participantIds": { "type": "array" },
+        "results": { "type": "array" },
+        "serverSignature": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["raceId", "roomId", "mode", "environmentId", "laps", "winnerId", "participantIds", "results", "serverSignature", "createdAt"]
+    },
+    "MultiplayerRoomRecord": {
+      "title": "MultiplayerRoomRecord",
+      "description": "Mirror of active multiplayer room metadata for room directory and friend invites.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "hostId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "maxLength": 24 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "mode": { "type": "string", "enum": ["quick_match", "private_room", "public_room", "friend_race", "ranked", "custom"] },
+        "environmentId": { "type": "string", "maxLength": 32 },
+        "laps": { "type": "number" },
+        "maxPlayers": { "type": "number" },
+        "status": { "type": "string", "enum": ["waiting", "countdown", "racing", "finished"] },
+        "participantIds": { "type": "array" },
+        "invitedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "code", "name", "hostId", "visibility", "mode", "environmentId", "laps", "maxPlayers", "status", "participantIds", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Owner-only private player profile, cloud garage, upgrades, currency, and PII."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public racer cards, online visibility, vehicle livery previews, and competitive record."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Friend requests and accepted friendships between two users."
+    },
+    "/leaderboardEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Daily, weekly, and all-time competitive leaderboard rankings."
+    },
+    "/raceHistory/{raceId}": {
+      "schema": { "$ref": "#/entities/RaceHistoryRecord" },
+      "description": "Immutable server-signed multiplayer race history records."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MultiplayerRoomRecord" },
+      "description": "Public/private multiplayer racing lobby directory."
+    }
+  }
+}

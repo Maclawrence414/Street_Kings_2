@@ -1,16 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { soundEngine } from './audio/soundEngine';
+import { AuthModal } from './components/AuthModal';
 import { CharacterView } from './components/CharacterView';
 import { DealershipView } from './components/DealershipView';
 import { GarageView } from './components/GarageView';
 import { HubLayout, HubTab } from './components/HubLayout';
+import { MultiplayerHub } from './components/MultiplayerHub';
 import { PlayHub } from './components/PlayHub';
 import { RaceView } from './components/RaceView';
 import { RivalsCareerView } from './components/RivalsCareerView';
 import { SettingsModal } from './components/SettingsModal';
 import { StatsView } from './components/StatsView';
+import { useAuth } from './contexts/AuthContext';
 import { createDefaultCustomization, DEFAULT_UPGRADES } from './data/cars';
 import { CHAMPIONSHIPS } from './data/rivals';
+import {
+  bootstrapCloudUserAccount,
+  CloudUserRecord,
+  recordVerifiedMultiplayerResult,
+  setOnlineStatus,
+  syncSaveToCloud,
+} from './services/firebaseProfileService';
+import { multiplayerClient } from './services/multiplayerClient';
 import {
   CarCustomization,
   CarDefinition,
@@ -18,19 +29,32 @@ import {
   DriverBuild,
   DriverCustomization,
   GameSettings,
+  MultiplayerRoomState,
   PlayerSaveData,
   RaceConfig,
   RaceResult,
+  RoomInviteNotice,
 } from './types/game';
 import { loadSaveData, persistSaveData, resetSaveData, xpForNextLevel } from './utils/storage';
 
 export default function App() {
+  const { user, authReady, getIdToken } = useAuth();
   const [save, setSave] = useState<PlayerSaveData>(() => loadSaveData());
   const [activeTab, setActiveTab] = useState<HubTab>('play');
   const [activeRace, setActiveRace] = useState<RaceConfig | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [splashOpen, setSplashOpen] = useState(true);
   const [splashProgress, setSplashProgress] = useState(25);
+
+  // Cloud & Multiplayer Live State
+  const [cloudRecord, setCloudRecord] = useState<CloudUserRecord | null>(null);
+  const [mpRoom, setMpRoom] = useState<MultiplayerRoomState | null>(null);
+  const [onlineCount, setOnlineCount] = useState(0);
+  const [invites, setInvites] = useState<RoomInviteNotice[]>([]);
+  const preferredUsernameRef = useRef<string | undefined>(undefined);
+  const lastCloudSyncJsonRef = useRef<string>('');
+  const cloudSyncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!splashOpen) return;
@@ -46,6 +70,114 @@ export default function App() {
     persistSaveData(save);
     soundEngine.setVolumes(save.settings.masterVolume, save.settings.sfxVolume, save.settings.musicVolume);
   }, [save]);
+
+  // Bootstrap Cloud Firestore Profile + WebSocket Connection on Sign-In
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setCloudRecord(null);
+      setMpRoom(null);
+      setInvites([]);
+      lastCloudSyncJsonRef.current = '';
+      multiplayerClient.disconnect();
+      return;
+    }
+
+    let cancelled = false;
+    void bootstrapCloudUserAccount(user, save, preferredUsernameRef.current)
+      .then((record) => {
+        if (cancelled) return;
+        preferredUsernameRef.current = undefined;
+        setCloudRecord(record);
+        lastCloudSyncJsonRef.current = JSON.stringify(record.saveData);
+        setSave(record.saveData);
+        void multiplayerClient.connect(getIdToken);
+      })
+      .catch((err) => {
+        console.error('Cloud bootstrap error:', err);
+      });
+
+    const handleUnload = () => {
+      void setOnlineStatus(user.uid, false, '');
+    };
+    window.addEventListener('beforeunload', handleUnload);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, user?.uid]);
+
+  // Debounced Save Sync to Cloud Firestore (skips echo & redundant writes)
+  useEffect(() => {
+    if (!user || !cloudRecord) return;
+    const serialized = JSON.stringify(save);
+    if (serialized === lastCloudSyncJsonRef.current) return;
+
+    if (cloudSyncTimerRef.current) {
+      window.clearTimeout(cloudSyncTimerRef.current);
+    }
+    cloudSyncTimerRef.current = window.setTimeout(() => {
+      lastCloudSyncJsonRef.current = serialized;
+      void syncSaveToCloud(
+        user.uid,
+        cloudRecord.username,
+        save,
+        cloudRecord.multiplayerStats,
+        cloudRecord.achievements,
+        user.photoURL || undefined
+      ).catch((err) => console.error('Cloud save sync failed:', err));
+    }, 1800);
+
+    return () => {
+      if (cloudSyncTimerRef.current) {
+        window.clearTimeout(cloudSyncTimerRef.current);
+      }
+    };
+  }, [save, user, cloudRecord]);
+
+  // Subscribe to Authoritative Multiplayer Events
+  useEffect(() => {
+    const unsubRoom = multiplayerClient.onRoom((room) => {
+      setMpRoom(room);
+      if (user) {
+        void setOnlineStatus(user.uid, true, room?.roomId || '');
+      }
+    });
+    const unsubPresence = multiplayerClient.onPresence((count) => {
+      setOnlineCount(count);
+    });
+    const unsubInvite = multiplayerClient.onInvite((inv) => {
+      setInvites((prev) => [inv, ...prev.filter((i) => i.inviteId !== inv.inviteId)].slice(0, 5));
+    });
+    const unsubStart = multiplayerClient.onRaceStarted((room, raceStartTimeMs) => {
+      if (!user) return;
+      setSplashOpen(false);
+      setActiveRace({
+        mode: 'quick_race',
+        environmentId: room.settings.environmentId,
+        laps: room.settings.laps,
+        difficulty: 'Pro',
+        multiplayer: {
+          roomId: room.roomId,
+          mode: room.settings.mode,
+          localUid: user.uid,
+          participants: room.participants,
+          raceStartTimeMs,
+          nitroAllowed: room.settings.nitroAllowed,
+          collisionsEnabled: room.settings.collisionsEnabled,
+        },
+      });
+    });
+
+    return () => {
+      unsubRoom();
+      unsubPresence();
+      unsubInvite();
+      unsubStart();
+    };
+  }, [user]);
 
   const handleStartRace = (config: RaceConfig) => {
     // Deduct entry fee if entering Round 1 of a Championship
@@ -168,6 +300,37 @@ export default function App() {
   };
 
   const handleCompleteRace = (config: RaceConfig, rawResult: RaceResult): RaceResult => {
+    // Handle server-verified Multiplayer completion cleanly
+    if (config.multiplayer && rawResult.multiplayerSummary && user && cloudRecord) {
+      const summary = rawResult.multiplayerSummary;
+      void recordVerifiedMultiplayerResult(
+        user.uid,
+        cloudRecord.username,
+        save,
+        cloudRecord.multiplayerStats,
+        cloudRecord.achievements,
+        summary,
+        user.photoURL || undefined
+      )
+        .then(({ nextSave, nextMpStats, nextAchievements }) => {
+          lastCloudSyncJsonRef.current = JSON.stringify(nextSave);
+          setSave(nextSave);
+          setCloudRecord((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  multiplayerStats: nextMpStats,
+                  achievements: nextAchievements,
+                  saveData: nextSave,
+                }
+              : prev
+          );
+        })
+        .catch((err) => console.error('Failed to persist verified multiplayer result:', err));
+
+      return rawResult;
+    }
+
     let enrichedResult = { ...rawResult };
 
     // Handle Championship final round tally
@@ -284,7 +447,16 @@ export default function App() {
         save={save}
         onCompleteRace={handleCompleteRace}
         onNextChampionshipRound={(nextCfg) => setActiveRace(nextCfg)}
-        onExitToHub={() => setActiveRace(null)}
+        onReturnToLobby={() => {
+          setActiveRace(null);
+          setActiveTab('multiplayer');
+        }}
+        onExitToHub={() => {
+          if (activeRace.multiplayer) {
+            multiplayerClient.leaveRoom();
+          }
+          setActiveRace(null);
+        }}
       />
     );
   }
@@ -294,7 +466,7 @@ export default function App() {
       <div className="relative w-screen h-screen overflow-hidden bg-[#090B10] flex items-center justify-center p-6">
         <img
           src="/src/assets/images/street_king_2_splash_1797705582726.jpg"
-          alt="STREET KING 2"
+          alt="STREET KINGS 2"
           referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full object-cover opacity-55"
         />
@@ -303,7 +475,7 @@ export default function App() {
           <div className="space-y-2">
             <p className="text-xs font-semibold tracking-widest text-amber-400">UNDERGROUND STREET RACING</p>
             <h1 className="font-display text-6xl sm:text-7xl font-extrabold tracking-wider text-white">
-              STREET <span className="text-amber-500">KING 2</span>
+              STREET <span className="text-amber-500">KINGS 2</span>
             </h1>
           </div>
           <div className="max-w-xs mx-auto space-y-2">
@@ -336,6 +508,10 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onlineUsername={cloudRecord?.username || (user ? user.displayName || 'Online' : null)}
+        onlineCount={onlineCount}
+        pendingInviteCount={invites.length}
         save={save}
       >
         {activeTab === 'play' && (
@@ -343,6 +519,17 @@ export default function App() {
             save={save}
             onStartRace={handleStartRace}
             onNavigate={(tab) => setActiveTab(tab)}
+          />
+        )}
+        {activeTab === 'multiplayer' && (
+          <MultiplayerHub
+            save={save}
+            cloudRecord={cloudRecord}
+            room={mpRoom}
+            onlineCount={onlineCount}
+            invites={invites}
+            onDismissInvite={(id) => setInvites((prev) => prev.filter((i) => i.inviteId !== id))}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
         {activeTab === 'garage' && (
@@ -381,6 +568,15 @@ export default function App() {
           onUpdateSettings={handleUpdateSettings}
           onResetSave={handleResetSave}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {authModalOpen && (
+        <AuthModal
+          onAuthenticated={(uname) => {
+            preferredUsernameRef.current = uname;
+          }}
+          onClose={() => setAuthModalOpen(false)}
         />
       )}
     </>
