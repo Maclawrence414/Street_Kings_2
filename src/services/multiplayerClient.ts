@@ -6,9 +6,15 @@ import {
   MultiplayerRoomSettings,
   MultiplayerRoomState,
   PlayerSaveData,
+  PublicRoomListing,
   RoomInviteNotice,
 } from '../types/game';
 import { CARS, createDefaultCustomization, DEFAULT_UPGRADES } from '../data/cars';
+import {
+  deleteRoomFromFirestore,
+  syncRoomCreatedToFirestore,
+  syncRoomUpdateToFirestore,
+} from './roomDirectoryService';
 
 export interface ClientIdentityPayload {
   username: string;
@@ -22,6 +28,13 @@ export interface ClientIdentityPayload {
   rankTitle: string;
   racingPoints: number;
 }
+
+export type ConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
 
 export function buildIdentityPayload(
   username: string,
@@ -55,26 +68,47 @@ export type ServerCorrectionPayload = {
   progressDist: number;
 };
 
+async function safeReadJson<T>(res: Response): Promise<T & { error?: string }> {
+  const text = await res.text();
+  if (!text) return {} as T & { error?: string };
+  try {
+    return JSON.parse(text) as T & { error?: string };
+  } catch {
+    throw new Error(`Server returned an unexpected response (HTTP ${res.status}).`);
+  }
+}
+
 class MultiplayerClient {
   private ws: WebSocket | null = null;
   private getTokenFn: (() => Promise<string | null>) | null = null;
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
   private shouldStayConnected = false;
   private lastPingMs = 24;
+  private localUid: string | null = null;
 
   public connected = false;
+  public connectionState: ConnectionState = 'disconnected';
   public onlineCount = 0;
   public currentRoom: MultiplayerRoomState | null = null;
 
   private roomListeners = new Set<(room: MultiplayerRoomState | null) => void>();
+  private roomsListListeners = new Set<(rooms: PublicRoomListing[], onlineCount: number) => void>();
   private presenceListeners = new Set<(count: number) => void>();
+  private connListeners = new Set<(state: ConnectionState) => void>();
   private inviteListeners = new Set<(invite: RoomInviteNotice) => void>();
   private raceStartListeners = new Set<(room: MultiplayerRoomState, raceStartTimeMs: number) => void>();
   private raceSyncListeners = new Set<(racers: MultiplayerRacerSync[], serverTimeMs: number) => void>();
   private raceCorrectListeners = new Set<(patch: ServerCorrectionPayload) => void>();
   private raceFinishedListeners = new Set<(summary: MultiplayerRaceSummary) => void>();
   private errorListeners = new Set<(msg: string) => void>();
+
+  private setConnectionState(next: ConnectionState): void {
+    this.connectionState = next;
+    this.connected = next === 'connected';
+    this.connListeners.forEach((cb) => cb(next));
+  }
 
   public async connect(getToken: () => Promise<string | null>): Promise<void> {
     this.getTokenFn = getToken;
@@ -84,17 +118,48 @@ class MultiplayerClient {
       return;
     }
 
-    const token = await getToken();
-    if (!token) return;
+    this.setConnectionState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
+
+    let token: string | null = null;
+    try {
+      token = await getToken();
+    } catch {
+      this.setConnectionState('error');
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (!token || !this.shouldStayConnected) {
+      this.setConnectionState('disconnected');
+      return;
+    }
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws`;
-    const ws = new WebSocket(url);
+
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      this.setConnectionState('error');
+      this.scheduleReconnect();
+      return;
+    }
     this.ws = ws;
 
     ws.onopen = async () => {
-      const freshToken = (await this.getTokenFn?.()) || token;
-      this.sendRaw({ type: 'auth', token: freshToken });
+      if (this.ws !== ws) return;
+      try {
+        const freshToken = (await this.getTokenFn?.()) || token;
+        this.sendRaw({ type: 'auth', token: freshToken });
+      } catch {
+        this.setConnectionState('error');
+      }
+    };
+
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      this.setConnectionState('error');
     };
 
     ws.onmessage = (event) => {
@@ -107,7 +172,9 @@ class MultiplayerClient {
 
       const type = String(msg.type || '');
       if (type === 'auth:ok') {
-        this.connected = true;
+        this.reconnectAttempts = 0;
+        this.localUid = typeof msg.uid === 'string' ? msg.uid : null;
+        this.setConnectionState('connected');
         this.onlineCount = Number(msg.onlineCount || 1);
         this.emitPresence();
         if (msg.activeRoom) {
@@ -124,13 +191,22 @@ class MultiplayerClient {
       } else if (type === 'presence:update') {
         this.onlineCount = Number(msg.onlineCount || this.onlineCount);
         this.emitPresence();
+      } else if (type === 'rooms:updated') {
+        const rooms = Array.isArray(msg.rooms) ? (msg.rooms as PublicRoomListing[]) : [];
+        this.onlineCount = Number(msg.onlineCount || this.onlineCount);
+        this.emitPresence();
+        this.roomsListListeners.forEach((cb) => cb(rooms, this.onlineCount));
       } else if (type === 'pong') {
         const sent = Number(msg.clientTime || Date.now());
         this.lastPingMs = Math.max(4, Math.min(999, Math.round(Date.now() - sent)));
         this.onlineCount = Number(msg.onlineCount || this.onlineCount);
         this.emitPresence();
       } else if (type === 'room:joined' || type === 'room:update') {
-        this.setRoom((msg.room as MultiplayerRoomState) || null);
+        const nextRoom = (msg.room as MultiplayerRoomState) || null;
+        this.setRoom(nextRoom);
+        if (nextRoom && this.localUid) {
+          void syncRoomUpdateToFirestore(nextRoom, this.localUid);
+        }
       } else if (type === 'room:left' || type === 'room:kicked') {
         this.setRoom(null);
         if (type === 'room:kicked') {
@@ -143,6 +219,9 @@ class MultiplayerClient {
         const room = msg.room as MultiplayerRoomState;
         const raceStartTimeMs = Number(msg.raceStartTimeMs || Date.now() + 3000);
         this.setRoom(room);
+        if (this.localUid && room.hostId === this.localUid) {
+          void syncRoomUpdateToFirestore(room, this.localUid);
+        }
         this.raceStartListeners.forEach((cb) => cb(room, raceStartTimeMs));
       } else if (type === 'race:sync') {
         const racers = (msg.racers as MultiplayerRacerSync[]) || [];
@@ -168,31 +247,45 @@ class MultiplayerClient {
     };
 
     ws.onclose = () => {
-      this.connected = false;
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.stopPingLoop();
-      if (this.shouldStayConnected && !this.reconnectTimer) {
-        this.reconnectTimer = window.setTimeout(() => {
-          this.reconnectTimer = null;
-          if (this.getTokenFn) {
-            void this.connect(this.getTokenFn);
-          }
-        }, 1800);
+      if (this.shouldStayConnected) {
+        this.setConnectionState('reconnecting');
+        this.scheduleReconnect();
+      } else {
+        this.setConnectionState('disconnected');
       }
     };
   }
 
+  private scheduleReconnect(): void {
+    if (!this.shouldStayConnected || this.reconnectTimer) return;
+    this.reconnectAttempts = Math.min(8, this.reconnectAttempts + 1);
+    const delayMs = Math.min(10000, 1200 * Math.pow(1.45, this.reconnectAttempts - 1));
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.shouldStayConnected && this.getTokenFn) {
+        void this.connect(this.getTokenFn);
+      }
+    }, delayMs);
+  }
+
   public disconnect(): void {
     this.shouldStayConnected = false;
+    this.reconnectAttempts = 0;
+    this.localUid = null;
     this.stopPingLoop();
     if (this.reconnectTimer) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     if (this.ws) {
-      this.ws.close();
+      const ws = this.ws;
       this.ws = null;
+      ws.close();
     }
-    this.connected = false;
+    this.setConnectionState('disconnected');
     this.setRoom(null);
   }
 
@@ -210,10 +303,16 @@ class MultiplayerClient {
     }
   }
 
-  private sendRaw(payload: Record<string, unknown>): void {
+  private sendRaw(payload: Record<string, unknown>): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(payload));
+      try {
+        this.ws.send(JSON.stringify(payload));
+        return true;
+      } catch {
+        return false;
+      }
     }
+    return false;
   }
 
   private setRoom(room: MultiplayerRoomState | null): void {
@@ -238,12 +337,17 @@ class MultiplayerClient {
     };
   }
 
-  public async fetchPublicRooms(): Promise<{ rooms: MultiplayerRoomState[]; onlineCount: number }> {
+  public async fetchPublicRooms(): Promise<{ rooms: PublicRoomListing[]; onlineCount: number }> {
     const headers = await this.authHeaders();
     const res = await fetch('/api/multiplayer/rooms', { headers });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to fetch rooms');
-    return data as { rooms: MultiplayerRoomState[]; onlineCount: number };
+    const data = await safeReadJson<{ rooms: PublicRoomListing[]; onlineCount: number }>(res);
+    if (!res.ok) throw new Error(data.error || 'Failed to fetch public rooms');
+    this.onlineCount = Number(data.onlineCount ?? this.onlineCount);
+    this.emitPresence();
+    return {
+      rooms: Array.isArray(data.rooms) ? data.rooms : [],
+      onlineCount: this.onlineCount,
+    };
   }
 
   public async createRoom(
@@ -256,10 +360,25 @@ class MultiplayerClient {
       headers,
       body: JSON.stringify({ profile, settings }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to create room');
-    this.setRoom(data.room as MultiplayerRoomState);
-    return data.room as MultiplayerRoomState;
+    const data = await safeReadJson<{ room: MultiplayerRoomState }>(res);
+    if (!res.ok || !data.room) throw new Error(data.error || 'Failed to create room');
+    this.setRoom(data.room);
+    void syncRoomCreatedToFirestore(data.room, profile.username);
+    return data.room;
+  }
+
+  public async joinRoomById(roomId: string, profile: ClientIdentityPayload): Promise<MultiplayerRoomState> {
+    const headers = await this.authHeaders();
+    const res = await fetch('/api/multiplayer/rooms/join', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ roomId, profile }),
+    });
+    const data = await safeReadJson<{ room: MultiplayerRoomState }>(res);
+    if (!res.ok || !data.room) throw new Error(data.error || 'Failed to join room');
+    this.setRoom(data.room);
+    if (this.localUid) void syncRoomUpdateToFirestore(data.room, this.localUid);
+    return data.room;
   }
 
   public async joinRoomByCode(code: string, profile: ClientIdentityPayload): Promise<MultiplayerRoomState> {
@@ -269,10 +388,11 @@ class MultiplayerClient {
       headers,
       body: JSON.stringify({ code, profile }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to join room');
-    this.setRoom(data.room as MultiplayerRoomState);
-    return data.room as MultiplayerRoomState;
+    const data = await safeReadJson<{ room: MultiplayerRoomState }>(res);
+    if (!res.ok || !data.room) throw new Error(data.error || 'Failed to join room');
+    this.setRoom(data.room);
+    if (this.localUid) void syncRoomUpdateToFirestore(data.room, this.localUid);
+    return data.room;
   }
 
   public async matchmake(
@@ -286,19 +406,33 @@ class MultiplayerClient {
       headers,
       body: JSON.stringify({ mode, environmentId, profile }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Matchmaking failed');
-    this.setRoom(data.room as MultiplayerRoomState);
-    return data.room as MultiplayerRoomState;
+    const data = await safeReadJson<{ room: MultiplayerRoomState }>(res);
+    if (!res.ok || !data.room) throw new Error(data.error || 'Matchmaking failed');
+    this.setRoom(data.room);
+    if (data.room.participants.length === 1) {
+      void syncRoomCreatedToFirestore(data.room, profile.username);
+    } else if (this.localUid) {
+      void syncRoomUpdateToFirestore(data.room, this.localUid);
+    }
+    return data.room;
   }
 
   public joinRoom(roomId: string, profile: ClientIdentityPayload): void {
-    this.sendRaw({ type: 'room:join', roomId, profile });
+    const sent = this.sendRaw({ type: 'room:join', roomId, profile });
+    if (!sent) {
+      void this.joinRoomById(roomId, profile).catch((err) => {
+        this.emitError(err instanceof Error ? err.message : 'Unable to join room.');
+      });
+    }
   }
 
   public leaveRoom(): void {
+    const leavingRoom = this.currentRoom;
     this.sendRaw({ type: 'room:leave' });
     this.setRoom(null);
+    if (leavingRoom && this.localUid && leavingRoom.hostId === this.localUid && leavingRoom.participants.length <= 1) {
+      void deleteRoomFromFirestore(leavingRoom.roomId);
+    }
   }
 
   public setReady(ready: boolean, profile?: ClientIdentityPayload): void {
@@ -318,11 +452,17 @@ class MultiplayerClient {
   }
 
   public sendDirectChallenge(toUid: string, environmentId: EnvironmentId, profile: ClientIdentityPayload): void {
-    this.sendRaw({ type: 'challenge:send', toUid, environmentId, profile });
+    const sent = this.sendRaw({ type: 'challenge:send', toUid, environmentId, profile });
+    if (!sent) {
+      this.emitError('Realtime server is reconnecting. Please try again in a moment.');
+    }
   }
 
   public startRace(): void {
-    this.sendRaw({ type: 'room:start' });
+    const sent = this.sendRaw({ type: 'room:start' });
+    if (!sent) {
+      this.emitError('Connection lost while starting race. Reconnecting...');
+    }
   }
 
   public sendRaceState(payload: {
@@ -355,6 +495,17 @@ class MultiplayerClient {
     this.roomListeners.add(cb);
     cb(this.currentRoom);
     return () => this.roomListeners.delete(cb);
+  }
+
+  public onRoomsUpdated(cb: (rooms: PublicRoomListing[], onlineCount: number) => void): () => void {
+    this.roomsListListeners.add(cb);
+    return () => this.roomsListListeners.delete(cb);
+  }
+
+  public onConnectionState(cb: (state: ConnectionState) => void): () => void {
+    this.connListeners.add(cb);
+    cb(this.connectionState);
+    return () => this.connListeners.delete(cb);
   }
 
   public onPresence(cb: (count: number) => void): () => void {

@@ -6,6 +6,7 @@ import { DRIVER_BUILDS } from '../data/characters';
 import { ENVIRONMENTS } from '../data/environments';
 import { CAREER_EVENTS, CHAMPIONSHIPS, GAME_MODES, RIVALS } from '../data/rivals';
 import { EnvironmentDefinition, EnvironmentId, GameModeId, PlayerSaveData, RaceConfig } from '../types/game';
+import { DIFFICULTY_LEVELS, DifficultyLevel, getDifficultyMeta, normalizeDifficulty } from '../utils/difficulty';
 import { CarPreviewCanvas } from './CarPreviewCanvas';
 
 interface PlayHubProps {
@@ -75,7 +76,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
   const [selectedMode, setSelectedMode] = useState<GameModeId>('quick_race');
   const [selectedEnv, setSelectedEnv] = useState<EnvironmentId>('suburban');
   const [laps, setLaps] = useState<number>(2);
-  const [difficulty, setDifficulty] = useState<'Rookie' | 'Pro' | 'Elite' | 'King'>('Pro');
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('Intermediate');
   const [selectedRivalId, setSelectedRivalId] = useState<string>(RIVALS[0].id);
 
   const activeCar = CARS.find((c) => c.id === save.activeCarId) || CARS[0];
@@ -109,7 +110,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
         mode: 'rival_battle',
         environmentId: rival.districtId,
         laps: rival.tier >= 5 ? 4 : 3,
-        difficulty: rival.tier >= 5 ? 'King' : rival.tier >= 3 ? 'Elite' : 'Pro',
+        difficulty: rival.tier >= 5 ? 'Expert' : rival.tier >= 3 ? 'Advanced' : 'Intermediate',
         rivalId: rival.id,
       });
       return;
@@ -371,7 +372,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
               <div className="p-5 rounded-xl bg-[#0B0D11]/70 border border-white/10 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                   <span>Chapter {nextCareerEvent.chapter} · {nextCareerEvent.subtitle}</span>
-                  <span className="text-amber-400 font-semibold">{nextCareerEvent.difficulty} Tier</span>
+                  <span className="text-amber-400 font-semibold">{normalizeDifficulty(nextCareerEvent.difficulty)} Tier</span>
                 </div>
                 <h4 className="font-display text-2xl font-bold text-white">{nextCareerEvent.title}</h4>
                 <div className="pt-1 flex flex-wrap items-center gap-6 text-xs font-mono-tabular">
@@ -608,10 +609,10 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
               </div>
 
               {selectedMode !== 'time_trial' && selectedMode !== 'drift_challenge' && (
-                <div>
-                  <label className="block text-xs text-slate-300 mb-2">Rival Difficulty</label>
-                  <div className="grid grid-cols-4 gap-2">
-                    {(['Rookie', 'Pro', 'Elite', 'King'] as const).map((d) => (
+                <div className="space-y-1.5">
+                  <label className="block text-xs text-slate-300">NPC Difficulty</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {DIFFICULTY_LEVELS.map((d) => (
                       <button
                         key={d}
                         type="button"
@@ -619,7 +620,7 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                           soundEngine.playUiClick();
                           setDifficulty(d);
                         }}
-                        className={`py-2 text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
+                        className={`py-2 px-1 text-[11px] font-semibold rounded-lg border cursor-pointer transition-colors ${
                           difficulty === d
                             ? 'bg-amber-500 text-black border-amber-400'
                             : 'bg-[#0B0D11]/70 text-slate-200 border-white/12 hover:border-white/30'
@@ -629,6 +630,9 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
                       </button>
                     ))}
                   </div>
+                  <p className="text-[10px] text-slate-400">
+                    {getDifficultyMeta(difficulty).description}
+                  </p>
                 </div>
               )}
             </div>
@@ -663,6 +667,41 @@ export function PlayHub({ save, onStartRace, onNavigate }: PlayHubProps) {
             <Play className="w-4 h-4 fill-current" />
             <span>Start Race</span>
           </button>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick(700);
+                onStartRace({
+                  mode: 'quick_race',
+                  environmentId: 'suburban',
+                  laps: 1,
+                  difficulty: 'Beginner',
+                  tutorial: { active: true, practiceMode: false },
+                });
+              }}
+              className="py-2 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-[11px] font-semibold text-slate-200 cursor-pointer"
+            >
+              Driving Tutorial
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick(700);
+                onStartRace({
+                  mode: 'quick_race',
+                  environmentId: selectedEnv,
+                  laps: 2,
+                  difficulty: 'Beginner',
+                  tutorial: { active: true, practiceMode: true },
+                });
+              }}
+              className="py-2 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-[11px] font-semibold text-slate-200 cursor-pointer"
+            >
+              Practice Mode
+            </button>
+          </div>
 
           <p className="text-[11px] text-slate-300 text-center">
             W/↑ Gas · S/↓ Brake · A/D Steer · SPACE Nitro · Shift Drift · R Recover

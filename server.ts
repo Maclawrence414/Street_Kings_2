@@ -184,6 +184,39 @@ function broadcastRoomState(room: InternalRoom): void {
   broadcastRoom(room, { type: 'room:update', room: room.state });
 }
 
+function buildPublicRoomSummaries() {
+  return Array.from(rooms.values())
+    .filter((r) => r.state.settings.visibility === 'public' && r.state.status !== 'finished')
+    .map((r) => {
+      const host = r.state.participants.find((p) => p.uid === r.state.hostId);
+      const playerCount = r.state.participants.length;
+      const availableSlots = Math.max(0, r.state.settings.maxPlayers - playerCount);
+      const isFull = playerCount >= r.state.settings.maxPlayers;
+      const isJoinable = r.state.status === 'waiting' && !isFull;
+      return {
+        ...r.state,
+        hostName: host?.username || 'Host',
+        playerCount,
+        availableSlots,
+        isFull,
+        isJoinable,
+      };
+    })
+    .sort((a, b) => {
+      const rank = (s: typeof a) => (s.isJoinable ? 0 : s.status === 'waiting' ? 1 : 2);
+      const diff = rank(a) - rank(b);
+      return diff !== 0 ? diff : b.createdAtMs - a.createdAtMs;
+    })
+    .slice(0, 50);
+}
+
+function broadcastRoomsDirectory(): void {
+  const publicRooms = buildPublicRoomSummaries();
+  for (const ws of userSockets.values()) {
+    sendWs(ws, { type: 'rooms:updated', rooms: publicRooms, onlineCount: userSockets.size });
+  }
+}
+
 function broadcastPresence(): void {
   const onlineCount = userSockets.size;
   const activeRooms = Array.from(rooms.values()).filter((r) => r.state.status !== 'finished').length;
@@ -223,6 +256,7 @@ function destroyRoomIfEmpty(room: InternalRoom): void {
       }
     }
     broadcastPresence();
+    broadcastRoomsDirectory();
   }
 }
 
@@ -465,7 +499,9 @@ function finalizeMultiplayerRace(room: InternalRoom): void {
     }
     reassignGridSlots(room);
     broadcastRoomState(room);
+    broadcastRoomsDirectory();
   }, 4500);
+  broadcastRoomsDirectory();
 }
 
 function broadcastRaceSync(room: InternalRoom): void {
@@ -553,8 +589,10 @@ function startMultiplayerRace(room: InternalRoom): void {
     if (room.state.status === 'countdown') {
       room.state.status = 'racing';
       broadcastRoomState(room);
+      broadcastRoomsDirectory();
     }
   }, 3400);
+  broadcastRoomsDirectory();
 
   // Authoritative 25Hz broadcast loop (every 40ms)
   room.raceLoopInterval = setInterval(() => {
@@ -623,6 +661,7 @@ function leaveCurrentRoom(uid: string): void {
   }
   reassignGridSlots(room);
   broadcastRoomState(room);
+  broadcastRoomsDirectory();
   destroyRoomIfEmpty(room);
 }
 
@@ -659,6 +698,7 @@ function joinRoom(uid: string, room: InternalRoom, profile: PlayerIdentityPayloa
   userRooms.set(uid, room.state.roomId);
   broadcastRoomState(room);
   broadcastPresence();
+  broadcastRoomsDirectory();
   return { ok: true };
 }
 
@@ -694,12 +734,7 @@ async function bootstrapServer(): Promise<void> {
   });
 
   app.get('/api/multiplayer/rooms', verifyBearerToken, (_req, res) => {
-    const publicRooms = Array.from(rooms.values())
-      .filter((r) => r.state.settings.visibility === 'public' && r.state.status === 'waiting')
-      .map((r) => r.state)
-      .sort((a, b) => b.createdAtMs - a.createdAtMs)
-      .slice(0, 40);
-    res.json({ rooms: publicRooms, onlineCount: userSockets.size });
+    res.json({ rooms: buildPublicRoomSummaries(), onlineCount: userSockets.size });
   });
 
   app.post('/api/multiplayer/rooms', verifyBearerToken, (req, res) => {
@@ -712,12 +747,42 @@ async function bootstrapServer(): Promise<void> {
       res.status(400).json({ error: 'Missing player profile payload.' });
       return;
     }
+    const cleanName = typeof body.settings?.name === 'string' ? body.settings.name.trim() : '';
+    if (cleanName && cleanName.length < 2) {
+      res.status(400).json({ error: 'Room name must be at least 2 characters.' });
+      return;
+    }
     leaveCurrentRoom(user.uid);
     const room = createRoomRecord(user.uid, body.profile, body.settings || {});
     userRooms.set(user.uid, room.state.roomId);
     const session = userSockets.get(user.uid) ? socketSessions.get(userSockets.get(user.uid)!) : undefined;
     if (session) session.roomId = room.state.roomId;
     broadcastPresence();
+    broadcastRoomsDirectory();
+    res.json({ room: room.state });
+  });
+
+  app.post('/api/multiplayer/rooms/join', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    const body = req.body as { roomId?: string; profile?: PlayerIdentityPayload };
+    const roomId = String(body?.roomId || '').trim();
+    if (!roomId || !rooms.has(roomId)) {
+      res.status(404).json({ error: 'Room no longer exists.' });
+      return;
+    }
+    if (!body?.profile?.carId) {
+      res.status(400).json({ error: 'Missing player profile payload.' });
+      return;
+    }
+    const room = rooms.get(roomId)!;
+    const result = joinRoom(user.uid, room, body.profile);
+    if (!result.ok) {
+      res.status(409).json({ error: result.error });
+      return;
+    }
+    const ws = userSockets.get(user.uid);
+    const session = ws ? socketSessions.get(ws) : undefined;
+    if (session) session.roomId = room.state.roomId;
     res.json({ room: room.state });
   });
 
@@ -808,12 +873,82 @@ async function bootstrapServer(): Promise<void> {
     const session = ws ? socketSessions.get(ws) : undefined;
     if (session) session.roomId = chosenRoom.state.roomId;
     broadcastPresence();
+    broadcastRoomsDirectory();
     res.json({ room: chosenRoom.state });
   });
 
   if (!IS_PROD) {
+    // Vite 8 still serves /@vite/client with an unconditional HMR WebSocket even when
+    // hmr: false and ws: false are passed in middlewareMode. Serve a WebSocket-free
+    // client shim with full CSS injection support so browsers never hit a dead HMR socket
+    // while our own /ws multiplayer WebSocket remains completely unaffected.
+    const viteClientShim = `
+const sheetsMap = new Map();
+const cspNonce = document.querySelector('meta[property=csp-nonce]')?.nonce;
+let lastInsertedStyle;
+
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    if (cspNonce) style.setAttribute('nonce', cspNonce);
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement('afterend', style);
+    }
+    lastInsertedStyle = style;
+  } else {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+
+const BaseElement = typeof HTMLElement === 'function' ? HTMLElement : class {};
+export class ErrorOverlay extends BaseElement {}
+`;
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(viteClientShim);
+    });
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1027,6 +1162,7 @@ async function bootstrapServer(): Promise<void> {
           if (p.uid !== room.state.hostId) p.ready = false;
         }
         broadcastRoomState(room);
+        broadcastRoomsDirectory();
         return;
       }
 
@@ -1283,6 +1419,33 @@ async function bootstrapServer(): Promise<void> {
       }
     });
   });
+
+  // Lightweight janitor to remove stale abandoned rooms every 30 seconds
+  setInterval(() => {
+    const now = Date.now();
+    let removedAny = false;
+    for (const room of Array.from(rooms.values())) {
+      const anyConnected = room.state.participants.some((p) => p.connected);
+      const ageMs = now - room.state.createdAtMs;
+      if (
+        (!anyConnected && room.state.status !== 'racing' && ageMs > 15000) ||
+        (room.state.status === 'waiting' && room.state.participants.length === 0) ||
+        (room.state.status === 'finished' && !room.cleanupTimeout)
+      ) {
+        clearRoomTimers(room);
+        codeToRoomId.delete(room.state.code);
+        rooms.delete(room.state.roomId);
+        for (const p of room.state.participants) {
+          if (userRooms.get(p.uid) === room.state.roomId) userRooms.delete(p.uid);
+        }
+        removedAny = true;
+      }
+    }
+    if (removedAny) {
+      broadcastPresence();
+      broadcastRoomsDirectory();
+    }
+  }, 30000);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`STREET KINGS 2 server listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);

@@ -6,6 +6,7 @@ import { CARS, createDefaultCustomization } from '../data/cars';
 import { ENVIRONMENTS } from '../data/environments';
 import { CAREER_EVENTS, CHAMPIONSHIPS, RIVALS } from '../data/rivals';
 import { CarCustomization, PlayerSaveData, RaceConfig } from '../types/game';
+import { normalizeDifficulty } from '../utils/difficulty';
 import { CarPreviewCanvas } from './CarPreviewCanvas';
 
 interface RivalsCareerViewProps {
@@ -186,7 +187,7 @@ export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
                 mode: 'rival_battle',
                 environmentId: nextSpotlightRival.districtId,
                 laps: nextSpotlightRival.tier >= 5 ? 4 : 3,
-                difficulty: nextSpotlightRival.tier >= 5 ? 'King' : nextSpotlightRival.tier >= 3 ? 'Elite' : 'Pro',
+                difficulty: nextSpotlightRival.tier >= 5 ? 'Expert' : nextSpotlightRival.tier >= 3 ? 'Advanced' : 'Intermediate',
                 rivalId: nextSpotlightRival.id,
               });
             }}
@@ -281,7 +282,7 @@ export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
                                 <CheckCircle2 className="w-3.5 h-3.5" /> Cleared
                               </span>
                             ) : (
-                              <span className="text-amber-400 font-semibold">{ev.difficulty}</span>
+                              <span className="text-amber-400 font-semibold">{normalizeDifficulty(ev.difficulty)}</span>
                             )}
                           </div>
 
@@ -439,7 +440,7 @@ export function RivalsCareerView({ save, onStartRace }: RivalsCareerViewProps) {
                         mode: 'rival_battle',
                         environmentId: rival.districtId,
                         laps: rival.tier >= 5 ? 4 : 3,
-                        difficulty: rival.tier >= 5 ? 'King' : rival.tier >= 3 ? 'Elite' : 'Pro',
+                        difficulty: rival.tier >= 5 ? 'Expert' : rival.tier >= 3 ? 'Advanced' : 'Intermediate',
                         rivalId: rival.id,
                       });
                     }}

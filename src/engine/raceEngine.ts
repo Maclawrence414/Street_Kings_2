@@ -17,10 +17,24 @@ import {
   RaceResult,
   RivalStyle,
   SectionType,
+  TutorialSnapshot,
+  TutorialStepId,
 } from '../types/game';
 import { multiplayerClient } from '../services/multiplayerClient';
+import { getDifficultyMeta, normalizeDifficulty } from '../utils/difficulty';
 import { drawDetailedCar } from './carRenderer';
 import { BuiltTrack, buildTrack, findClosestSample, SceneryProp } from './trackGeometry';
+
+const TUTORIAL_STEPS: TutorialStepId[] = [
+  'accelerate',
+  'steer',
+  'brake',
+  'reverse',
+  'drift',
+  'nitro',
+  'overtake',
+  'finish',
+];
 
 export interface TouchInputState {
   throttle: boolean;
@@ -63,6 +77,7 @@ export interface HudSnapshot {
   targetTimeSec?: number;
   sectionType: SectionType;
   inputState: TouchInputState;
+  tutorial?: TutorialSnapshot;
 }
 
 interface RacerEntity {
@@ -95,6 +110,10 @@ interface RacerEntity {
   aiSkill: number;
   aiTargetLane: number;
   aiLaneTimer: number;
+  aiMistakeTimer: number;
+  aiStuckTimer: number;
+  aiRecoverTimer: number;
+  aiAdaptiveBias: number;
   braking: boolean;
   reversing: boolean;
   drifting: boolean;
@@ -253,6 +272,18 @@ export class RaceEngine {
   private mpWaitingFinished = false;
   private mpUnsubscribes: (() => void)[] = [];
 
+  // Interactive tutorial state
+  private tutorialActive = false;
+  private tutorialPractice = false;
+  private tutorialStepIndex = 0;
+  private tutorialCompletedSteps = new Set<TutorialStepId>();
+  private tutorialStepProgress = 0;
+  private tutorialSteeredLeft = false;
+  private tutorialSteeredRight = false;
+  private tutorialOvertakes = 0;
+  private tutorialPauseButtonHeld = false;
+  private adaptivePlayerFactor = 1.0;
+
   constructor(
     canvas: HTMLCanvasElement,
     config: RaceConfig,
@@ -278,6 +309,8 @@ export class RaceEngine {
 
     this.env = ENVIRONMENTS.find((e) => e.id === config.environmentId) || ENVIRONMENTS[0];
     this.track = buildTrack(this.env);
+    this.tutorialActive = Boolean(config.tutorial?.active);
+    this.tutorialPractice = Boolean(config.tutorial?.practiceMode);
 
     this.initRacers();
     this.initTraffic();
@@ -370,6 +403,10 @@ export class RaceEngine {
         aiSkill,
         aiTargetLane: laneOffset,
         aiLaneTimer: 1.5 + Math.random() * 2,
+        aiMistakeTimer: 0,
+        aiStuckTimer: 0,
+        aiRecoverTimer: 0,
+        aiAdaptiveBias: 1,
         braking: false,
         reversing: false,
         drifting: false,
@@ -444,14 +481,40 @@ export class RaceEngine {
 
     if (isSoloMode) return;
 
-    const diffBase =
-      this.config.difficulty === 'Rookie'
-        ? 0.78
-        : this.config.difficulty === 'Pro'
-          ? 0.87
-          : this.config.difficulty === 'Elite'
-            ? 0.95
-            : 1.03;
+    // Tutorial mode spawns 2 gentle pace cars ahead for Lesson 7 (Overtake)
+    if (this.tutorialActive) {
+      const paceCars = [CARS[0], CARS[1] || CARS[0]];
+      const paceColors = ['#38BDF8', '#10B981'];
+      paceCars.forEach((pCar, idx) => {
+        const paceRacer = makeRacer(
+          `tut_pace_${idx}`,
+          idx === 0 ? 'Pace Car Alpha' : 'Pace Car Beta',
+          false,
+          pCar,
+          { ...createDefaultCustomization(pCar), paintColor: paceColors[idx] },
+          pCar.baseStats,
+          idx + 1,
+          'precision',
+          idx === 0 ? 0.42 : 0.48
+        );
+        // Position pace cars slightly ahead on the straight so overtaking is clear and fair
+        const aheadIdx = (14 + idx * 16) % n;
+        const aheadSample = startSamples[aheadIdx];
+        const side = idx === 0 ? -this.track.roadWidth * 0.2 : this.track.roadWidth * 0.2;
+        paceRacer.sampleIdx = aheadIdx;
+        paceRacer.laneOffset = side;
+        paceRacer.aiTargetLane = side;
+        paceRacer.x = aheadSample.x + aheadSample.nx * side;
+        paceRacer.y = aheadSample.y + aheadSample.ny * side;
+        paceRacer.angle = Math.atan2(aheadSample.ty, aheadSample.tx);
+        paceRacer.progressDist = aheadSample.dist;
+        this.racers.push(paceRacer);
+      });
+      return;
+    }
+
+    const diffMeta = getDifficultyMeta(this.config.difficulty);
+    const diffBase = diffMeta.basePace;
 
     if (this.config.mode === 'rival_battle') {
       const rival = RIVALS.find((r) => r.id === this.config.rivalId) || RIVALS[0];
@@ -494,7 +557,8 @@ export class RaceEngine {
 
     for (let i = 0; i < count; i++) {
       const car = pool[(i + 1) % pool.length];
-      const upgLvl = this.config.difficulty === 'Rookie' ? 1 : this.config.difficulty === 'Pro' ? 2 : this.config.difficulty === 'Elite' ? 4 : 5;
+      const diffLvl = normalizeDifficulty(this.config.difficulty);
+      const upgLvl = diffLvl === 'Beginner' ? 1 : diffLvl === 'Intermediate' ? 2 : diffLvl === 'Advanced' ? 4 : 5;
       const rStats = computeEffectiveStats(car, {
         engine: upgLvl,
         turbo: upgLvl,
@@ -528,7 +592,14 @@ export class RaceEngine {
   }
 
   private initTraffic(): void {
-    if (this.config.multiplayer || this.config.mode === 'time_trial' || this.config.mode === 'drift_challenge') return;
+    if (
+      this.tutorialActive ||
+      this.config.multiplayer ||
+      this.config.mode === 'time_trial' ||
+      this.config.mode === 'drift_challenge'
+    ) {
+      return;
+    }
     let density = this.env.trafficDensity;
     if (this.config.mode === 'traffic_challenge') density = 0.95;
 
@@ -600,16 +671,26 @@ export class RaceEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     const k = e.key.toLowerCase();
-    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'spacebar'].includes(k) || e.code === 'Space') {
+    const targetTag = (e.target as HTMLElement | null)?.tagName;
+    if (targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT') return;
+
+    if (
+      ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'spacebar'].includes(k) ||
+      e.code === 'Space' ||
+      e.code === 'ArrowUp' ||
+      e.code === 'ArrowDown' ||
+      e.code === 'ArrowLeft' ||
+      e.code === 'ArrowRight'
+    ) {
       e.preventDefault();
     }
     this.keys.add(k);
     if (e.code) this.codes.add(e.code);
 
-    if ((k === 'escape' || k === 'p' || e.code === 'Escape') && !this.destroyed) {
+    if ((k === 'escape' || k === 'p' || e.code === 'Escape' || e.code === 'KeyP') && !e.repeat && !this.destroyed) {
       this.onPauseToggle();
     }
-    if ((k === 'r' || e.code === 'KeyR') && this.raceStarted && !this.paused) {
+    if ((k === 'r' || e.code === 'KeyR') && !e.repeat && this.raceStarted && !this.paused) {
       this.recoverPlayerToTrack();
     }
   };
@@ -617,17 +698,85 @@ export class RaceEngine {
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.key.toLowerCase());
     if (e.code) this.codes.delete(e.code);
+    // Guard against CapsLock / Shift changing e.key case between keydown and keyup
+    if (e.code === 'KeyW') this.keys.delete('w');
+    if (e.code === 'KeyS') this.keys.delete('s');
+    if (e.code === 'KeyA') this.keys.delete('a');
+    if (e.code === 'KeyD') this.keys.delete('d');
+    if (e.code === 'KeyC') this.keys.delete('c');
+    if (e.code === 'KeyE') this.keys.delete('e');
+    if (e.code === 'Space') this.keys.delete(' ');
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') this.keys.delete('shift');
   };
 
   private handleWindowBlur = (): void => {
     this.keys.clear();
     this.codes.clear();
+    this.clearTouchInputs();
   };
+
+  private handleVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.keys.clear();
+      this.codes.clear();
+      this.clearTouchInputs();
+    }
+  };
+
+  public clearTouchInputs(): void {
+    this.touchInput.throttle = false;
+    this.touchInput.brake = false;
+    this.touchInput.left = false;
+    this.touchInput.right = false;
+    this.touchInput.drift = false;
+    this.touchInput.nitro = false;
+  }
+
+  public skipTutorialStep(): void {
+    if (!this.tutorialActive || this.tutorialStepIndex >= TUTORIAL_STEPS.length - 1) return;
+    const current = TUTORIAL_STEPS[this.tutorialStepIndex];
+    this.tutorialCompletedSteps.add(current);
+    this.tutorialStepIndex += 1;
+    this.tutorialStepProgress = 0;
+    this.showBanner(`LESSON ${this.tutorialStepIndex + 1}/8`);
+  }
+
+  private pollGamepad(): {
+    throttle: boolean;
+    brake: boolean;
+    left: boolean;
+    right: boolean;
+    drift: boolean;
+    nitro: boolean;
+  } {
+    const empty = { throttle: false, brake: false, left: false, right: false, drift: false, nitro: false };
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return empty;
+    const pads = navigator.getGamepads();
+    const pad = pads.find((p) => p && p.connected);
+    if (!pad) return empty;
+    const axisX = pad.axes[0] ?? 0;
+    const rt = pad.buttons[7]?.value ?? 0;
+    const lt = pad.buttons[6]?.value ?? 0;
+    const pausePressed = Boolean(pad.buttons[9]?.pressed);
+    if (pausePressed && !this.tutorialPauseButtonHeld && !this.destroyed) {
+      this.onPauseToggle();
+    }
+    this.tutorialPauseButtonHeld = pausePressed;
+    return {
+      throttle: rt > 0.25 || Boolean(pad.buttons[0]?.pressed),
+      brake: lt > 0.25 || Boolean(pad.buttons[1]?.pressed),
+      left: axisX < -0.25 || Boolean(pad.buttons[14]?.pressed),
+      right: axisX > 0.25 || Boolean(pad.buttons[15]?.pressed),
+      nitro: Boolean(pad.buttons[2]?.pressed || pad.buttons[5]?.pressed),
+      drift: Boolean(pad.buttons[3]?.pressed || pad.buttons[4]?.pressed),
+    };
+  }
 
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   public start(): void {
@@ -660,6 +809,7 @@ export class RaceEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     for (const unsub of this.mpUnsubscribes) {
       unsub();
     }
@@ -813,32 +963,37 @@ export class RaceEngine {
   }
 
   private updatePlayerPhysics(r: RacerEntity, dt: number): void {
+    const gp = this.pollGamepad();
     const throttle =
       this.keys.has('w') ||
       this.codes.has('KeyW') ||
       this.keys.has('arrowup') ||
       this.codes.has('ArrowUp') ||
-      this.touchInput.throttle;
+      this.touchInput.throttle ||
+      gp.throttle;
     const brake =
       this.keys.has('s') ||
       this.codes.has('KeyS') ||
       this.keys.has('arrowdown') ||
       this.codes.has('ArrowDown') ||
-      this.touchInput.brake;
+      this.touchInput.brake ||
+      gp.brake;
     const steerLeft =
       this.keys.has('a') ||
       this.codes.has('KeyA') ||
       this.keys.has('arrowleft') ||
       this.codes.has('ArrowLeft') ||
-      this.touchInput.left;
+      this.touchInput.left ||
+      gp.left;
     const steerRight =
       this.keys.has('d') ||
       this.codes.has('KeyD') ||
       this.keys.has('arrowright') ||
       this.codes.has('ArrowRight') ||
-      this.touchInput.right;
+      this.touchInput.right ||
+      gp.right;
     // SPACEBAR is dedicated NITRO
-    const wantNitro = this.keys.has(' ') || this.codes.has('Space') || this.touchInput.nitro;
+    const wantNitro = this.keys.has(' ') || this.codes.has('Space') || this.touchInput.nitro || gp.nitro;
     // SHIFT / C / E for Handbrake Drift
     const handbrake =
       this.keys.has('shift') ||
@@ -848,7 +1003,8 @@ export class RaceEngine {
       this.codes.has('KeyC') ||
       this.keys.has('e') ||
       this.codes.has('KeyE') ||
-      this.touchInput.drift;
+      this.touchInput.drift ||
+      gp.drift;
 
     this.playerInputState = {
       throttle,
@@ -861,6 +1017,10 @@ export class RaceEngine {
 
     const steerInput = (steerRight ? 1 : 0) - (steerLeft ? 1 : 0);
     this.stepCarPhysics(r, dt, throttle, brake, steerInput, handbrake, wantNitro);
+
+    if (this.tutorialActive) {
+      this.updateTutorialProgress(r, dt, throttle, brake, steerLeft, steerRight, handbrake, wantNitro);
+    }
 
     const speed = Math.hypot(r.vx, r.vy);
     const speedKmh = Math.round(speed * 0.44);
@@ -908,71 +1068,333 @@ export class RaceEngine {
     );
   }
 
+  private updateTutorialProgress(
+    r: RacerEntity,
+    dt: number,
+    throttle: boolean,
+    brake: boolean,
+    steerLeft: boolean,
+    steerRight: boolean,
+    handbrake: boolean,
+    wantNitro: boolean
+  ): void {
+    const speed = Math.hypot(r.vx, r.vy);
+    const step = TUTORIAL_STEPS[this.tutorialStepIndex];
+    if (!step) return;
+
+    const completeStep = (id: TutorialStepId) => {
+      if (this.tutorialCompletedSteps.has(id)) return;
+      this.tutorialCompletedSteps.add(id);
+      soundEngine.playUiClick(880);
+      if (this.tutorialStepIndex < TUTORIAL_STEPS.length - 1) {
+        this.tutorialStepIndex += 1;
+        this.tutorialStepProgress = 0;
+        this.showBanner(`NICE! NEXT: ${TUTORIAL_STEPS[this.tutorialStepIndex].toUpperCase()}`);
+      }
+    };
+
+    // Track cumulative overtakes of tutorial pace cars
+    const aheadCount = this.racers.filter((o) => !o.isPlayer && o.progressDist > r.progressDist).length;
+    const passed = Math.max(0, this.racers.length - 1 - aheadCount);
+    if (passed > this.tutorialOvertakes) this.tutorialOvertakes = passed;
+
+    if (step === 'accelerate') {
+      if (throttle && speed > 105) {
+        this.tutorialStepProgress = Math.min(1, this.tutorialStepProgress + dt * 0.95);
+        if (this.tutorialStepProgress >= 1) completeStep('accelerate');
+      }
+    } else if (step === 'steer') {
+      if (steerLeft) this.tutorialSteeredLeft = true;
+      if (steerRight) this.tutorialSteeredRight = true;
+      this.tutorialStepProgress =
+        (this.tutorialSteeredLeft ? 0.5 : 0) + (this.tutorialSteeredRight ? 0.5 : 0);
+      if (this.tutorialSteeredLeft && this.tutorialSteeredRight) completeStep('steer');
+    } else if (step === 'brake') {
+      if (brake && r.braking) {
+        this.tutorialStepProgress = Math.min(1, this.tutorialStepProgress + dt * 1.4);
+        if (this.tutorialStepProgress >= 1) completeStep('brake');
+      } else if (brake && speed < 40) {
+        this.tutorialStepProgress = Math.min(1, this.tutorialStepProgress + dt * 0.85);
+        if (this.tutorialStepProgress >= 1) completeStep('brake');
+      }
+    } else if (step === 'reverse') {
+      const fwdDot = r.vx * Math.cos(r.angle) + r.vy * Math.sin(r.angle);
+      if (brake && (r.reversing || fwdDot < -12)) {
+        this.tutorialStepProgress = Math.min(1, this.tutorialStepProgress + dt * 1.15);
+        if (this.tutorialStepProgress >= 1) completeStep('reverse');
+      }
+    } else if (step === 'drift') {
+      if ((handbrake && speed > 110) || (r.drifting && speed > 120)) {
+        this.tutorialStepProgress = Math.min(1, this.tutorialStepProgress + dt * 0.9);
+        if (this.tutorialStepProgress >= 1) completeStep('drift');
+      }
+    } else if (step === 'nitro') {
+      if ((wantNitro && r.nitroActive) || r.nitroActive) {
+        this.tutorialStepProgress = Math.min(1, this.tutorialStepProgress + dt * 1.0);
+        if (this.tutorialStepProgress >= 1) completeStep('nitro');
+      }
+    } else if (step === 'overtake') {
+      this.tutorialStepProgress = Math.min(1, this.tutorialOvertakes);
+      if (this.tutorialOvertakes >= 1) completeStep('overtake');
+    } else if (step === 'finish') {
+      this.tutorialStepProgress = Math.min(1, Math.max(0, r.progressDist / Math.max(1, this.track.totalLength * this.config.laps)));
+    }
+  }
+
   private updateAiPhysics(r: RacerEntity, dt: number): void {
     const samples = this.track.samples;
     const n = samples.length;
+    const diffMeta = getDifficultyMeta(this.config.difficulty);
+    const player = this.racers[0];
+    const speed = Math.hypot(r.vx, r.vy);
+    const fwdX = Math.cos(r.angle);
+    const fwdY = Math.sin(r.angle);
+    const roadHalf = this.track.roadWidth * 0.5;
+    const maxSafeOffset = roadHalf * 0.72;
 
-    r.aiLaneTimer -= dt;
-    if (r.aiLaneTimer <= 0) {
-      r.aiLaneTimer = 1.6 + Math.random() * 2.4;
-      const spread = this.track.roadWidth * 0.3;
-      r.aiTargetLane = (Math.random() - 0.5) * 2 * spread;
-      // Aggressive blocker drifts toward player's lane if behind/nearby
-      if (r.aiStyle === 'heavy_blocker' || r.aiStyle === 'aggressive') {
-        const player = this.racers[0];
-        if (Math.abs(player.progressDist - r.progressDist) < 260) {
-          r.aiTargetLane = Math.max(-spread, Math.min(spread, player.laneOffset));
-        }
-      }
+    // Gentle pace cars in Tutorial mode just cruise cleanly in their lane
+    if (this.tutorialActive) {
+      const lookIdx = (r.sampleIdx + 12) % n;
+      const targetSample = samples[lookIdx];
+      const tx = targetSample.x + targetSample.nx * r.aiTargetLane;
+      const ty = targetSample.y + targetSample.ny * r.aiTargetLane;
+      let angleDiff = Math.atan2(ty - r.y, tx - r.x) - r.angle;
+      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+      const steer = Math.max(-1, Math.min(1, angleDiff * 2.2));
+      this.stepCarPhysics(r, dt, speed < 210, false, steer, false, false);
+      return;
     }
 
-    // Look ahead along spline
-    const lookIdx = (r.sampleIdx + 14) % n;
+    // 1. Stuck / wall-pin recovery logic
+    const offRoadNow = Math.abs(r.laneOffset) > roadHalf * 0.88;
+    if (speed < 45 && this.elapsedSec > 2.2) {
+      r.aiStuckTimer += dt;
+      if (r.aiStuckTimer > 0.75) {
+        r.aiRecoverTimer = 0.7;
+        r.aiStuckTimer = 0;
+      }
+    } else {
+      r.aiStuckTimer = Math.max(0, r.aiStuckTimer - dt * 1.5);
+    }
+
+    if (r.aiRecoverTimer > 0) {
+      r.aiRecoverTimer -= dt;
+      const recoverSide = -Math.sign(r.laneOffset || 1) * 0.65;
+      this.stepCarPhysics(r, dt, false, true, recoverSide, false, false);
+      return;
+    }
+
+    // 2. Dynamic difficulty adaptation (smoothly tracks player gap within bounded range)
+    const gapToPlayer = player.progressDist - r.progressDist;
+    const targetAdaptive = Math.max(
+      diffMeta.adaptiveMin,
+      Math.min(diffMeta.adaptiveMax, 1 + gapToPlayer / 3800)
+    );
+    this.adaptivePlayerFactor += (targetAdaptive - this.adaptivePlayerFactor) * Math.min(1, dt * 0.45);
+    r.aiAdaptiveBias = this.adaptivePlayerFactor;
+
+    // 3. Outside-Inside-Outside Racing Line based on upcoming corner curvature
+    const nearIdx = (r.sampleIdx + 8) % n;
+    const midIdx = (r.sampleIdx + 16) % n;
     const farIdx = (r.sampleIdx + 28) % n;
-    const targetSample = samples[lookIdx];
+    const apexIdx = (r.sampleIdx + 40) % n;
+    const nearSample = samples[nearIdx];
+    const midSample = samples[midIdx];
     const farSample = samples[farIdx];
+    const apexSample = samples[apexIdx];
 
-    // Check traffic directly ahead to weave
-    let avoidOffset = 0;
-    for (const t of this.traffic) {
-      const dx = t.x - r.x;
-      const dy = t.y - r.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 220) {
-        const fwdDot = dx * Math.cos(r.angle) + dy * Math.sin(r.angle);
-        if (fwdDot > 20) {
-          const latDot = -dx * Math.sin(r.angle) + dy * Math.cos(r.angle);
-          if (Math.abs(latDot) < 42) {
-            avoidOffset = latDot >= 0 ? -65 : 65;
-          }
-        }
+    const signedCurv = midSample.curvature * 0.55 + farSample.curvature * 0.45;
+    const absNear = Math.abs(nearSample.curvature);
+    const absMid = Math.abs(midSample.curvature);
+    const absFar = Math.abs(farSample.curvature);
+    const maxUpcomingCurv = Math.max(absNear, absMid, absFar, Math.abs(apexSample.curvature) * 0.8);
+
+    // Corner apex hugging: positive curvature curves right/left along track normal
+    let racingLineOffset = 0;
+    if (Math.abs(signedCurv) > 0.00055) {
+      const apexSign = signedCurv > 0 ? 1 : -1;
+      const intensity = Math.min(1, Math.abs(signedCurv) / 0.0022);
+      // Enter slightly wide, clip the apex on corner skill
+      if (absFar > absNear * 1.25) {
+        racingLineOffset = -apexSign * maxSafeOffset * 0.48 * intensity * diffMeta.cornerSkill;
+      } else {
+        racingLineOffset = apexSign * maxSafeOffset * 0.62 * intensity * diffMeta.cornerSkill;
+      }
+    } else {
+      // On straights, subtle periodic line preference
+      r.aiLaneTimer -= dt;
+      if (r.aiLaneTimer <= 0) {
+        r.aiLaneTimer = 1.8 + Math.random() * 2.2;
+        const spread = maxSafeOffset * (r.aiStyle === 'precision' ? 0.25 : 0.55);
+        racingLineOffset = (Math.random() - 0.5) * 2 * spread;
+        r.aiTargetLane = racingLineOffset;
+      } else {
+        racingLineOffset = r.aiTargetLane;
       }
     }
 
-    const tx = targetSample.x + targetSample.nx * (r.aiTargetLane + avoidOffset);
-    const ty = targetSample.y + targetSample.ny * (r.aiTargetLane + avoidOffset);
+    // 4. Intelligent Overtaking & Collision Avoidance (scans BOTH traffic & slower opponents)
+    let leftBlocked = false;
+    let rightBlocked = false;
+    let forceAvoidOffset = 0;
+    let blockingThreatBehind = false;
+    let closeLeadRacer = false;
+    let inSlipstream = false;
+
+    const considerObstacle = (ox: number, oy: number, oSpeed: number, halfWidth: number, isRacer: boolean) => {
+      const dx = ox - r.x;
+      const dy = oy - r.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 310 || dist < 1) return;
+      const fwdDot = dx * fwdX + dy * fwdY;
+      const latDot = -dx * fwdY + dy * fwdX;
+
+      if (fwdDot > 18 && fwdDot < (isRacer ? 280 : 250)) {
+        if (isRacer && fwdDot < 200 && Math.abs(latDot) < 34 && oSpeed > speed * 0.85) {
+          inSlipstream = true;
+        }
+        const closing = speed - oSpeed > -25;
+        if (closing && Math.abs(latDot) < halfWidth + 30) {
+          if (latDot >= 0) rightBlocked = true;
+          else leftBlocked = true;
+          // Pick wider side relative to road centerline
+          const currentLat = r.laneOffset;
+          const roomLeft = currentLat + maxSafeOffset;
+          const roomRight = maxSafeOffset - currentLat;
+          const pickRight = roomRight > roomLeft;
+          const shift = (halfWidth + 46) * (pickRight ? 1 : -1);
+          forceAvoidOffset = Math.abs(forceAvoidOffset) > Math.abs(shift) ? forceAvoidOffset : shift;
+        } else if (Math.abs(latDot) < halfWidth + 68) {
+          if (latDot > 0) rightBlocked = true;
+          else leftBlocked = true;
+        }
+      } else if (isRacer && fwdDot < -12 && fwdDot > -170 && Math.abs(latDot) < 72 && oSpeed > speed * 0.9) {
+        blockingThreatBehind = true;
+        // Defensive inside-line coverage
+        if (Math.random() < dt * 2.5 * diffMeta.defenseSkill) {
+          r.aiTargetLane = Math.max(-maxSafeOffset, Math.min(maxSafeOffset, r.laneOffset + Math.sign(latDot || 1) * 18));
+        }
+      }
+    };
+
+    for (const t of this.traffic) {
+      considerObstacle(t.x, t.y, Math.hypot(t.vx, t.vy), t.width * 0.55, false);
+    }
+    for (const other of this.racers) {
+      if (other.id === r.id || other.eliminated || other.finished) continue;
+      const oSpeed = Math.hypot(other.vx, other.vy);
+      considerObstacle(other.x, other.y, oSpeed, 24, true);
+      if (other.progressDist > r.progressDist && other.progressDist - r.progressDist < 220) {
+        closeLeadRacer = true;
+      }
+    }
+
+    // Defensive blocking when ahead of player (weighted by personality & difficulty)
+    const defAggression =
+      r.aiStyle === 'heavy_blocker'
+        ? 0.95
+        : r.aiStyle === 'aggressive'
+          ? 0.72
+          : r.aiStyle === 'champion'
+            ? 0.85
+            : 0.35;
+    if (
+      !forceAvoidOffset &&
+      (blockingThreatBehind || (gapToPlayer < -25 && gapToPlayer > -190)) &&
+      maxUpcomingCurv < 0.0014
+    ) {
+      const playerLane = player.laneOffset;
+      const defendStrength = diffMeta.defenseSkill * defAggression;
+      if (defendStrength > 0.25 && Math.abs(playerLane - r.laneOffset) < roadHalf * 0.9) {
+        racingLineOffset += (playerLane - racingLineOffset) * Math.min(0.85, defendStrength);
+      }
+    }
+
+    // Avoid driving onto off-road dirt unless completely boxed in
+    let desiredOffset = racingLineOffset + forceAvoidOffset;
+    if (forceAvoidOffset !== 0 && leftBlocked && rightBlocked) {
+      desiredOffset = 0;
+    }
+    if (offRoadNow) {
+      desiredOffset = 0;
+    }
+    desiredOffset = Math.max(-maxSafeOffset, Math.min(maxSafeOffset, desiredOffset));
+
+    // Smooth steering target point further ahead as speed rises
+    const dynamicLook = Math.round(10 + Math.min(14, speed / 52));
+    const targetSample = samples[(r.sampleIdx + dynamicLook) % n];
+    const tx = targetSample.x + targetSample.nx * desiredOffset;
+    const ty = targetSample.y + targetSample.ny * desiredOffset;
 
     const desiredAngle = Math.atan2(ty - r.y, tx - r.x);
     let angleDiff = desiredAngle - r.angle;
     while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
     while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
-    const steerInput = Math.max(-1, Math.min(1, angleDiff * 2.4));
+    // Occasional human-like minor mistake on lower difficulties
+    if (r.aiMistakeTimer > 0) {
+      r.aiMistakeTimer -= dt;
+      angleDiff += Math.sin(this.elapsedSec * 7) * 0.14;
+    } else if (diffMeta.mistakeRate > 0 && absMid > 0.0015 && Math.random() < diffMeta.mistakeRate * dt * 0.6) {
+      r.aiMistakeTimer = 0.45 + Math.random() * 0.35;
+    }
 
-    // Corner speed prediction
-    const upcomingCurv = Math.max(Math.abs(targetSample.curvature), Math.abs(farSample.curvature));
-    const speed = Math.hypot(r.vx, r.vy);
-    const cornerSpeedCap = upcomingCurv > 0.0022 ? 260 : upcomingCurv > 0.0012 ? 390 : 900;
+    const steerGain = 2.4 + diffMeta.cornerSkill * 0.8;
+    const steerInput = Math.max(-1, Math.min(1, angleDiff * steerGain));
 
-    // Gentle rubberbanding so races stay exciting without feeling unfair
-    const playerDist = this.racers[0].progressDist;
-    const gap = playerDist - r.progressDist;
-    const rubber = Math.max(0.9, Math.min(1.09, 1 + gap / 4200));
+    // 5. Physics-informed Braking Zone & Corner Speed Target
+    const gripFactor = Math.max(0.72, this.env.gripMultiplier);
+    const baseMaxSpeed = 390 + r.stats.maxSpeed * 3.2;
+    const styleCornerBonus =
+      r.aiStyle === 'precision'
+        ? 1.07
+        : r.aiStyle === 'drift_master'
+          ? 1.04
+          : r.aiStyle === 'champion'
+            ? 1.09
+            : 0.98;
+    const rawCornerCap =
+      maxUpcomingCurv > 0.0024
+        ? 235
+        : maxUpcomingCurv > 0.0017
+          ? 305
+          : maxUpcomingCurv > 0.0011
+            ? 405
+            : maxUpcomingCurv > 0.0007
+              ? 515
+              : baseMaxSpeed * 1.3;
+    const targetSpeed =
+      rawCornerCap *
+      gripFactor *
+      styleCornerBonus *
+      (0.84 + diffMeta.cornerSkill * 0.24) *
+      r.aiSkill *
+      r.aiAdaptiveBias;
 
-    const throttle = speed < cornerSpeedCap * r.aiSkill * rubber;
-    const brake = speed > cornerSpeedCap * 1.15 && Math.abs(angleDiff) > 0.35;
-    const drift = r.aiStyle === 'drift_master' && Math.abs(angleDiff) > 0.45 && speed > 220;
-    const nitro = upcomingCurv < 0.0008 && Math.abs(angleDiff) < 0.16 && r.nitro > 25 && (gap > 80 || r.aiStyle === 'speed_demon' || r.aiStyle === 'champion');
+    const mustSlowForBoxedTraffic = leftBlocked && rightBlocked && forceAvoidOffset === 0;
+    const throttle = !mustSlowForBoxedTraffic && speed < targetSpeed * 1.04;
+    const brake =
+      mustSlowForBoxedTraffic ||
+      (speed > targetSpeed * (r.aiStyle === 'aggressive' ? 1.18 : 1.08) && (Math.abs(angleDiff) > 0.24 || absMid > 0.0015));
+
+    // 6. Smart Drift & Nitro Timing (overtaking, slipstreaming, fighting for P1)
+    const drift =
+      (r.aiStyle === 'drift_master' || (diffMeta.cornerSkill >= 0.88 && absMid > 0.0019)) &&
+      Math.abs(angleDiff) > 0.42 &&
+      speed > 215 &&
+      !offRoadNow;
+
+    const straightEnough = absNear < 0.00085 && absMid < 0.001 && Math.abs(angleDiff) < 0.16;
+    const wantPush =
+      inSlipstream ||
+      closeLeadRacer ||
+      gapToPlayer > 75 ||
+      r.aiStyle === 'speed_demon' ||
+      r.aiStyle === 'champion' ||
+      (diffMeta.overtakeAggression >= 0.8 && forceAvoidOffset !== 0);
+    const nitroThreshold = 20 + (1 - diffMeta.nitroSkill) * 45;
+    const nitro = straightEnough && r.nitro > nitroThreshold && wantPush && !brake;
 
     this.stepCarPhysics(r, dt, throttle, brake, steerInput, drift, nitro);
   }
@@ -1529,14 +1951,7 @@ export class RaceEngine {
 
     // Compute payouts
     const bonusReasons: { label: string; amount: number }[] = [];
-    const diffMult =
-      this.config.difficulty === 'Rookie'
-        ? 1.0
-        : this.config.difficulty === 'Pro'
-          ? 1.35
-          : this.config.difficulty === 'Elite'
-            ? 1.75
-            : 2.25;
+    const diffMult = getDifficultyMeta(this.config.difficulty).rewardMult;
 
     let basePurse = 0;
     if (this.config.mode === 'rival_battle') {
@@ -1663,6 +2078,18 @@ export class RaceEngine {
             : undefined,
       sectionType: this.track.samples[p.sampleIdx].sectionType,
       inputState: { ...this.playerInputState },
+      tutorial: this.tutorialActive
+        ? {
+            active: true,
+            practiceMode: this.tutorialPractice,
+            stepIndex: this.tutorialStepIndex,
+            totalSteps: TUTORIAL_STEPS.length,
+            stepId: TUTORIAL_STEPS[this.tutorialStepIndex] || 'finish',
+            completedSteps: Array.from(this.tutorialCompletedSteps),
+            stepProgress: this.tutorialStepProgress,
+            allComplete: this.tutorialCompletedSteps.size >= TUTORIAL_STEPS.length - 1 && p.finished,
+          }
+        : undefined,
     });
   }
 

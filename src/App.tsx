@@ -72,19 +72,26 @@ export default function App() {
   const [mpRoom, setMpRoom] = useState<MultiplayerRoomState | null>(null);
   const [onlineCount, setOnlineCount] = useState(0);
   const [invites, setInvites] = useState<RoomInviteNotice[]>([]);
+  const [tutorialPromptOpen, setTutorialPromptOpen] = useState(false);
   const preferredUsernameRef = useRef<string | undefined>(undefined);
   const lastCloudSyncJsonRef = useRef<string>('');
   const cloudSyncTimerRef = useRef<number | null>(null);
+  const finishedRaceIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!splashOpen) return;
     const t1 = window.setTimeout(() => setSplashProgress(100), 120);
-    const t2 = window.setTimeout(() => setSplashOpen(false), 1450);
+    const t2 = window.setTimeout(() => {
+      setSplashOpen(false);
+      if (!save.settings.tutorialCompleted) {
+        setTutorialPromptOpen(true);
+      }
+    }, 1450);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [splashOpen]);
+  }, [splashOpen, save.settings.tutorialCompleted]);
 
   useEffect(() => {
     musicPlayer.bootstrap(save.settings, 'hub');
@@ -189,7 +196,7 @@ export default function App() {
         mode: 'quick_race',
         environmentId: room.settings.environmentId,
         laps: room.settings.laps,
-        difficulty: 'Pro',
+        difficulty: 'Intermediate',
         multiplayer: {
           roomId: room.roomId,
           mode: room.settings.mode,
@@ -361,9 +368,31 @@ export default function App() {
   };
 
   const handleCompleteRace = (config: RaceConfig, rawResult: RaceResult): RaceResult => {
-    // Handle server-verified Multiplayer completion cleanly
+    // Handle tutorial / practice completion cleanly without inflating career stats
+    if (config.tutorial?.active) {
+      setSave((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          tutorialCompleted: true,
+        },
+      }));
+      return {
+        ...rawResult,
+        cashEarned: 0,
+        repEarned: 0,
+        xpEarned: 0,
+        bonusReasons: [],
+      };
+    }
+
+    // Handle server-verified Multiplayer completion cleanly (deduplicated by raceId)
     if (config.multiplayer && rawResult.multiplayerSummary && user && cloudRecord) {
       const summary = rawResult.multiplayerSummary;
+      if (finishedRaceIdsRef.current.has(summary.raceId)) {
+        return rawResult;
+      }
+      finishedRaceIdsRef.current.add(summary.raceId);
       void recordVerifiedMultiplayerResult(
         user.uid,
         cloudRecord.username,
@@ -557,6 +586,9 @@ export default function App() {
                 musicPlayer.play();
               }
               setSplashOpen(false);
+              if (!save.settings.tutorialCompleted) {
+                setTutorialPromptOpen(true);
+              }
             }}
             className="px-7 py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer shadow-[0_0_28px_rgba(245,158,11,0.38)]"
           >
@@ -656,8 +688,83 @@ export default function App() {
           settings={save.settings}
           onUpdateSettings={handleUpdateSettings}
           onResetSave={handleResetSave}
+          onStartTutorial={(practiceMode) => {
+            handleStartRace({
+              mode: 'quick_race',
+              environmentId: 'suburban',
+              laps: practiceMode ? 2 : 1,
+              difficulty: 'Beginner',
+              tutorial: { active: true, practiceMode },
+            });
+          }}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+
+      {tutorialPromptOpen && !activeRace && (
+        <div className="fixed inset-0 z-50 bg-[#0B0D11]/82 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#131720] border border-amber-500/40 p-6 space-y-4 shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+            <div className="space-y-1">
+              <div className="text-[11px] font-bold tracking-wider text-amber-400">WELCOME TO STREET KINGS 2</div>
+              <h2 className="font-display text-3xl font-extrabold text-white">Ready for a Quick Driving Tutorial?</h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Learn acceleration, steering, braking, reverse, drifting, nitro, and overtaking in one short interactive lap — automatically tailored to your device.
+              </p>
+            </div>
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(780);
+                  setTutorialPromptOpen(false);
+                  handleStartRace({
+                    mode: 'quick_race',
+                    environmentId: 'suburban',
+                    laps: 1,
+                    difficulty: 'Beginner',
+                    tutorial: { active: true, practiceMode: false },
+                  });
+                }}
+                className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer"
+              >
+                Start Beginner Tutorial
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick(700);
+                    setTutorialPromptOpen(false);
+                    handleStartRace({
+                      mode: 'quick_race',
+                      environmentId: 'suburban',
+                      laps: 2,
+                      difficulty: 'Beginner',
+                      tutorial: { active: true, practiceMode: true },
+                    });
+                  }}
+                  className="py-2.5 rounded-xl bg-white/8 hover:bg-white/14 text-slate-200 font-semibold text-xs border border-white/10 cursor-pointer"
+                >
+                  Practice Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setTutorialPromptOpen(false);
+                    setSave((prev) => ({
+                      ...prev,
+                      settings: { ...prev.settings, tutorialCompleted: true },
+                    }));
+                  }}
+                  className="py-2.5 rounded-xl bg-transparent hover:bg-white/6 text-slate-400 hover:text-white font-semibold text-xs border border-white/10 cursor-pointer"
+                >
+                  Skip for Now
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {authModalOpen && (

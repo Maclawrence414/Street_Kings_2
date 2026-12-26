@@ -22,7 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { useAuth } from '../contexts/AuthContext';
 import { CARS, createDefaultCustomization } from '../data/cars';
@@ -40,7 +40,7 @@ import {
   subscribeFriendships,
 } from '../services/friendsService';
 import { fetchLeaderboard } from '../services/leaderboardService';
-import { buildIdentityPayload, multiplayerClient } from '../services/multiplayerClient';
+import { buildIdentityPayload, ConnectionState, multiplayerClient } from '../services/multiplayerClient';
 import {
   EnvironmentId,
   FriendRecord,
@@ -50,6 +50,7 @@ import {
   MultiplayerRoomState,
   PlayerSaveData,
   PublicProfileData,
+  PublicRoomListing,
   RoomInviteNotice,
 } from '../types/game';
 import { AvatarPortrait } from './AvatarPortrait';
@@ -151,7 +152,10 @@ export function MultiplayerHub({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Room directory & join-by-code
-  const [publicRooms, setPublicRooms] = useState<MultiplayerRoomState[]>([]);
+  const [publicRooms, setPublicRooms] = useState<PublicRoomListing[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(false);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
+  const [connState, setConnState] = useState<ConnectionState>(multiplayerClient.connectionState);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -167,6 +171,7 @@ export function MultiplayerHub({
   // Friends state
   const [friendships, setFriendships] = useState<FriendRecord[]>([]);
   const [friendProfiles, setFriendProfiles] = useState<Record<string, PublicProfileData>>({});
+  const fetchedFriendUidsRef = useRef<Set<string>>(new Set());
   const [searchTerm, setSearchTerm] = useState('');
   const [searchResults, setSearchResults] = useState<PublicProfileData[]>([]);
   const [searching, setSearching] = useState(false);
@@ -195,21 +200,33 @@ export function MultiplayerHub({
     );
   }, [cloudRecord, save, user]);
 
-  // Listen to WebSocket errors
+  // Listen to WebSocket errors, connection state, and live public room directory pushes
   useEffect(() => {
-    return multiplayerClient.onError((msg) => {
-      setErrorMsg(msg);
+    const offErr = multiplayerClient.onError((msg) => setErrorMsg(msg));
+    const offConn = multiplayerClient.onConnectionState((state) => setConnState(state));
+    const offRooms = multiplayerClient.onRoomsUpdated((rows) => {
+      setPublicRooms(rows);
+      setRoomsError(null);
     });
+    return () => {
+      offErr();
+      offConn();
+      offRooms();
+    };
   }, []);
 
   // Load public rooms
   const refreshPublicRooms = useCallback(async () => {
     if (!user) return;
+    setRoomsLoading(true);
     try {
       const data = await multiplayerClient.fetchPublicRooms();
       setPublicRooms(data.rooms);
-    } catch {
-      // ignore if still authenticating
+      setRoomsError(null);
+    } catch (err) {
+      setRoomsError(err instanceof Error ? err.message : 'Unable to reach multiplayer server.');
+    } finally {
+      setRoomsLoading(false);
     }
   }, [user]);
 
@@ -218,7 +235,7 @@ export function MultiplayerHub({
     void refreshPublicRooms();
     const timer = window.setInterval(() => {
       void refreshPublicRooms();
-    }, 5000);
+    }, 10000);
     return () => window.clearInterval(timer);
   }, [user, room, refreshPublicRooms]);
 
@@ -226,6 +243,7 @@ export function MultiplayerHub({
   useEffect(() => {
     if (!user) {
       setFriendships([]);
+      fetchedFriendUidsRef.current.clear();
       return;
     }
     const unsub = subscribeFriendships(user.uid, (rows) => {
@@ -234,7 +252,7 @@ export function MultiplayerHub({
     return () => unsub();
   }, [user]);
 
-  // Hydrate friend public profiles
+  // Hydrate friend public profiles (deduplicated to avoid redundant Firestore reads)
   useEffect(() => {
     if (!user || friendships.length === 0) return;
     const otherUids = Array.from(
@@ -245,15 +263,19 @@ export function MultiplayerHub({
       )
     );
     otherUids.forEach((uid) => {
-      if (!friendProfiles[uid]) {
-        void getPublicProfile(uid).then((prof) => {
+      if (fetchedFriendUidsRef.current.has(uid)) return;
+      fetchedFriendUidsRef.current.add(uid);
+      void getPublicProfile(uid)
+        .then((prof) => {
           if (prof) {
             setFriendProfiles((prev) => ({ ...prev, [uid]: prof }));
           }
+        })
+        .catch(() => {
+          fetchedFriendUidsRef.current.delete(uid);
         });
-      }
     });
-  }, [user, friendships, friendProfiles]);
+  }, [user, friendships]);
 
   // Fetch Leaderboards when tab active
   const loadLeaderboards = useCallback(async (period: LeaderboardPeriod) => {
@@ -362,13 +384,41 @@ export function MultiplayerHub({
     }
   };
 
+  const handleJoinPublicRoom = async (target: PublicRoomListing) => {
+    if (!user) {
+      onOpenAuth();
+      return;
+    }
+    const playerCount = target.playerCount ?? target.participants.length;
+    const isFull = target.isFull ?? playerCount >= target.settings.maxPlayers;
+    if (target.status !== 'waiting' || isFull) {
+      setErrorMsg(isFull ? 'This room is already full.' : 'This race has already started.');
+      return;
+    }
+    if (busyMsg) return;
+    setErrorMsg(null);
+    setBusyMsg(`Joining ${target.settings.name}...`);
+    try {
+      await multiplayerClient.joinRoomById(target.roomId, identity);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to join room.');
+      void refreshPublicRooms();
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
   const handleJoinByCode = async () => {
     if (!user) {
       onOpenAuth();
       return;
     }
+    if (busyMsg) return;
     const clean = joinCodeInput.trim().toUpperCase();
-    if (clean.length < 4) return;
+    if (clean.length < 4) {
+      setErrorMsg('Enter a valid room code (at least 4 characters).');
+      return;
+    }
     setErrorMsg(null);
     setBusyMsg(`Joining ${clean}...`);
     try {
@@ -797,9 +847,27 @@ export function MultiplayerHub({
               <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white truncate">
                 {user ? identity.username : 'Online Street Racing'}
               </h1>
-              <span className="inline-flex items-center gap-1.5 text-xs font-mono-tabular text-emerald-400">
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-mono-tabular ${
+                  connState === 'connected'
+                    ? 'text-emerald-400'
+                    : connState === 'reconnecting' || connState === 'connecting'
+                      ? 'text-amber-400'
+                      : user
+                        ? 'text-red-400'
+                        : 'text-slate-400'
+                }`}
+              >
                 <Wifi className="w-3.5 h-3.5" />
-                {onlineCount} Online
+                {connState === 'connected'
+                  ? `${onlineCount} Online`
+                  : connState === 'connecting'
+                    ? 'Connecting...'
+                    : connState === 'reconnecting'
+                      ? 'Reconnecting...'
+                      : user
+                        ? 'Server Offline'
+                        : `${onlineCount} Online`}
               </span>
             </div>
             {user ? (
@@ -1060,10 +1128,11 @@ export function MultiplayerHub({
                 </div>
                 <button
                   type="button"
+                  disabled={Boolean(busyMsg) || roomName.trim().length < 2}
                   onClick={() => void handleCreateRoomSubmit()}
-                  className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs cursor-pointer"
+                  className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold text-xs cursor-pointer"
                 >
-                  Open Room Lobby
+                  {busyMsg ? 'Creating...' : 'Open Room Lobby'}
                 </button>
               </div>
             </div>
@@ -1106,39 +1175,91 @@ export function MultiplayerHub({
               </div>
             </div>
 
+            {roomsError && user && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-red-500/12 border border-red-500/35 text-xs text-red-200 flex items-center justify-between gap-3">
+                <span>{roomsError}</span>
+                <button
+                  type="button"
+                  onClick={() => void refreshPublicRooms()}
+                  className="px-2.5 py-1 rounded-md bg-red-500/20 hover:bg-red-500/30 text-white font-semibold cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {!user ? (
               <div className="py-6 text-center text-xs text-slate-400">
                 Sign in to view and join live multiplayer lobbies.
               </div>
+            ) : roomsLoading && publicRooms.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">Loading live public servers...</div>
             ) : publicRooms.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-400">
-                No waiting public lobbies right now — click Quick Match or Public Rooms above to host one!
+                No active public rooms right now — click Quick Match or Public Rooms above to host one!
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {publicRooms.map((r) => {
                   const env = ENVIRONMENTS.find((e) => e.id === r.settings.environmentId);
+                  const count = r.playerCount ?? r.participants.length;
+                  const openSlots = r.availableSlots ?? Math.max(0, r.settings.maxPlayers - count);
+                  const isFull = r.isFull ?? count >= r.settings.maxPlayers;
+                  const isJoinable = r.isJoinable ?? (r.status === 'waiting' && !isFull);
+                  const statusLabel =
+                    r.status === 'waiting'
+                      ? isFull
+                        ? 'FULL'
+                        : 'WAITING'
+                      : r.status === 'countdown'
+                        ? 'STARTING'
+                        : 'IN RACE';
+                  const statusColor =
+                    r.status === 'waiting' && !isFull
+                      ? 'text-emerald-400 border-emerald-500/35 bg-emerald-500/10'
+                      : isFull
+                        ? 'text-red-300 border-red-500/35 bg-red-500/10'
+                        : 'text-amber-300 border-amber-500/35 bg-amber-500/10';
+
                   return (
                     <div
                       key={r.roomId}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#0B0D11] border border-white/10"
+                      className={`flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#0B0D11] border ${
+                        isJoinable ? 'border-white/12' : 'border-white/6 opacity-80'
+                      }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-bold text-sm text-white truncate">{r.settings.name}</div>
-                        <div className="text-[11px] text-slate-400">
-                          {env?.city} · {r.settings.laps} Laps · {r.settings.mode.replace('_', ' ')}
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-bold text-sm text-white truncate">{r.settings.name}</span>
+                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${statusColor}`}>
+                            {statusLabel}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {env?.city} · {r.settings.laps}L · {r.settings.mode.replace('_', ' ')}
+                          {r.hostName ? ` · Host: ${r.hostName}` : ''}
                         </div>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
-                        <span className="font-mono-tabular text-xs text-amber-400">
-                          {r.participants.length}/{r.settings.maxPlayers}
-                        </span>
+                        <div className="text-right">
+                          <div className="font-mono-tabular text-xs font-bold text-amber-400">
+                            {count}/{r.settings.maxPlayers}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono-tabular">
+                            {isFull ? '0 open' : `${openSlots} open`}
+                          </div>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => multiplayerClient.joinRoom(r.roomId, identity)}
-                          className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs cursor-pointer"
+                          disabled={!isJoinable || Boolean(busyMsg)}
+                          onClick={() => void handleJoinPublicRoom(r)}
+                          className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-colors ${
+                            isJoinable
+                              ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer disabled:opacity-50'
+                              : 'bg-white/8 text-slate-500 cursor-not-allowed'
+                          }`}
                         >
-                          Join
+                          {isFull ? 'Full' : r.status !== 'waiting' ? 'In Race' : 'Join'}
                         </button>
                       </div>
                     </div>

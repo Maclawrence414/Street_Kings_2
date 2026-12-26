@@ -3,16 +3,25 @@ import { useState } from 'react';
 import { musicPlayer } from '../audio/musicPlayer';
 import { soundEngine } from '../audio/soundEngine';
 import { GameSettings, MusicCategory, MusicRepeatMode } from '../types/game';
+import { detectDevice, getDeviceLabel } from '../utils/deviceDetection';
 
 interface SettingsModalProps {
   settings: GameSettings;
   onUpdateSettings: (next: GameSettings) => void;
   onResetSave: () => void;
+  onStartTutorial?: (practiceMode: boolean) => void;
   onClose: () => void;
 }
 
-export function SettingsModal({ settings, onUpdateSettings, onResetSave, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  settings,
+  onUpdateSettings,
+  onResetSave,
+  onStartTutorial,
+  onClose,
+}: SettingsModalProps) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [deviceInfo] = useState(() => detectDevice());
 
   const update = (patch: Partial<GameSettings>) => {
     const next = { ...settings, ...patch };
@@ -162,7 +171,12 @@ export function SettingsModal({ settings, onUpdateSettings, onResetSave, onClose
         {/* Touch Controls & Visuals */}
         <div className="space-y-3 pt-2 border-t border-white/10 text-xs">
           <div>
-            <div className="text-slate-300 mb-1.5">On-Screen Touch Controls</div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-slate-300">On-Screen Touch Controls</span>
+              <span className="text-[10px] font-mono-tabular text-amber-400">
+                Detected: {getDeviceLabel(deviceInfo)}
+              </span>
+            </div>
             <div className="grid grid-cols-3 gap-2">
               {(['auto', 'always', 'off'] as const).map((mode) => (
                 <button
@@ -183,6 +197,33 @@ export function SettingsModal({ settings, onUpdateSettings, onResetSave, onClose
               ))}
             </div>
           </div>
+
+          {onStartTutorial && (
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(740);
+                  onClose();
+                  onStartTutorial(false);
+                }}
+                className="py-2 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-semibold cursor-pointer"
+              >
+                Replay Tutorial
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(740);
+                  onClose();
+                  onStartTutorial(true);
+                }}
+                className="py-2 rounded-md bg-white/5 hover:bg-white/10 border border-white/12 text-slate-200 font-semibold cursor-pointer"
+              >
+                Practice Mode
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center justify-between pt-1">
             <span className="text-slate-300">Speed Lines & Nitro Vignette</span>

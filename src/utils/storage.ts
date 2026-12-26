@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   showSpeedLines: true,
   cameraShake: true,
   minimapVisible: true,
+  tutorialCompleted: false,
 };
 
 export function createInitialSaveData(): PlayerSaveData {

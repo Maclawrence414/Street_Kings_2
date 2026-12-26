@@ -218,7 +218,7 @@ export interface CareerEvent {
   mode: GameModeId;
   environmentId: EnvironmentId;
   laps: number;
-  difficulty: 'Rookie' | 'Pro' | 'Elite' | 'King';
+  difficulty: 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert' | 'Rookie' | 'Pro' | 'Elite' | 'King';
   requiredRep: number;
   rewardCash: number;
   rewardRep: number;
@@ -236,7 +236,7 @@ export interface ChampionshipDefinition {
   rewardCash: number;
   rewardRep: number;
   events: { environmentId: EnvironmentId; laps: number }[];
-  difficulty: 'Rookie' | 'Pro' | 'Elite' | 'King';
+  difficulty: 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert' | 'Rookie' | 'Pro' | 'Elite' | 'King';
 }
 
 export type MusicCategory = 'all' | 'pop' | 'rock';
@@ -264,6 +264,7 @@ export interface GameSettings {
   showSpeedLines: boolean;
   cameraShake: boolean;
   minimapVisible: boolean;
+  tutorialCompleted?: boolean;
 }
 
 export interface PlayerStats {
@@ -398,16 +399,41 @@ export interface PlayerSaveData {
   settings: GameSettings;
 }
 
+export type TutorialStepId =
+  | 'accelerate'
+  | 'steer'
+  | 'brake'
+  | 'reverse'
+  | 'drift'
+  | 'nitro'
+  | 'overtake'
+  | 'finish';
+
+export interface TutorialSnapshot {
+  active: boolean;
+  practiceMode: boolean;
+  stepIndex: number;
+  totalSteps: number;
+  stepId: TutorialStepId;
+  completedSteps: TutorialStepId[];
+  stepProgress: number; // 0..1
+  allComplete: boolean;
+}
+
 export interface RaceConfig {
   mode: GameModeId;
   environmentId: EnvironmentId;
   laps: number;
-  difficulty: 'Rookie' | 'Pro' | 'Elite' | 'King';
+  difficulty: 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert' | 'Rookie' | 'Pro' | 'Elite' | 'King';
   careerEventId?: string;
   rivalId?: string;
   championshipId?: string;
   championshipRoundIndex?: number;
   championshipStandings?: Record<string, number>;
+  tutorial?: {
+    active: boolean;
+    practiceMode?: boolean;
+  };
   multiplayer?: {
     roomId: string;
     mode: MultiplayerModeId;
@@ -505,6 +531,14 @@ export interface MultiplayerRoomState {
   invitedUids: string[];
   raceStartTimeMs?: number;
   createdAtMs: number;
+}
+
+export interface PublicRoomListing extends MultiplayerRoomState {
+  hostName?: string;
+  playerCount?: number;
+  availableSlots?: number;
+  isFull?: boolean;
+  isJoinable?: boolean;
 }
 
 export interface MultiplayerRacerSync {
