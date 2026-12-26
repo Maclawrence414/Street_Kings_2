@@ -149,10 +149,70 @@
         "status": { "type": "string", "enum": ["waiting", "countdown", "racing", "finished"] },
         "participantIds": { "type": "array" },
         "invitedUids": { "type": "array" },
+        "nitroAllowed": { "type": "boolean" },
+        "collisionsEnabled": { "type": "boolean" },
+        "raceStartTimeMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["roomId", "code", "name", "hostId", "visibility", "mode", "environmentId", "laps", "maxPlayers", "status", "participantIds", "createdAt", "updatedAt"]
+    },
+    "RoomParticipantState": {
+      "title": "RoomParticipantState",
+      "description": "Live per-player lobby appearance, ready flag, and real-time race telemetry inside a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "avatarId": { "type": "string", "maxLength": 64 },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "carId": { "type": "string", "maxLength": 64 },
+        "carCustom": { "type": "object" },
+        "upgrades": { "type": "object" },
+        "driverId": { "type": "string", "maxLength": 64 },
+        "driverCustomization": { "type": "object" },
+        "rankTitle": { "type": "string", "maxLength": 40 },
+        "racingPoints": { "type": "number" },
+        "ready": { "type": "boolean" },
+        "connected": { "type": "boolean" },
+        "isHost": { "type": "boolean" },
+        "gridSlot": { "type": "number" },
+        "pingMs": { "type": "number" },
+        "sync": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "carId", "ready", "connected", "gridSlot", "updatedAt"]
+    },
+    "RoomCodeLookup": {
+      "title": "RoomCodeLookup",
+      "description": "Exact-code lookup mapping a 6-character invite code to its active roomId without exposing room lists.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "roomId", "hostId", "createdAt"]
+    },
+    "RoomInviteRecord": {
+      "title": "RoomInviteRecord",
+      "description": "Direct multiplayer lobby or 1v1 challenge invitation addressed to a player UID.",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "roomName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "mode": { "type": "string", "maxLength": 32 },
+        "environmentId": { "type": "string", "maxLength": 32 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sentAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteId", "roomId", "roomCode", "roomName", "mode", "environmentId", "fromUid", "fromName", "toUid", "sentAtMs", "createdAt"]
     },
     "NicknameReservation": {
       "title": "NicknameReservation",
@@ -196,6 +256,18 @@
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/MultiplayerRoomRecord" },
       "description": "Public/private multiplayer racing lobby directory."
+    },
+    "/rooms/{roomId}/participants/{userId}": {
+      "schema": { "$ref": "#/entities/RoomParticipantState" },
+      "description": "Per-player live lobby state and race telemetry."
+    },
+    "/roomCodes/{code}": {
+      "schema": { "$ref": "#/entities/RoomCodeLookup" },
+      "description": "Exact-code room lookup for joining private lobbies."
+    },
+    "/roomInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoomInviteRecord" },
+      "description": "Real-time direct multiplayer invites and 1v1 challenges."
     }
   }
 }

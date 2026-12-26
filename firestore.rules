@@ -234,7 +234,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'roomId', 'code', 'name', 'hostId', 'hostName', 'visibility', 'mode',
           'environmentId', 'laps', 'maxPlayers', 'status', 'participantIds',
-          'invitedUids', 'createdAt', 'updatedAt'
+          'invitedUids', 'nitroAllowed', 'collisionsEnabled', 'raceStartTimeMs',
+          'createdAt', 'updatedAt'
         ])
         && data.roomId == roomId
         && isValidId(data.roomId) && data.roomId.size() <= 64
@@ -250,7 +251,73 @@ service cloud.firestore {
         && (data.status == 'waiting' || data.status == 'countdown' || data.status == 'racing' || data.status == 'finished')
         && data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 8
         && data.participantIds[0] is string
-        && (!('invitedUids' in data) || isBoundedList(data.invitedUids, 16));
+        && (!('invitedUids' in data) || isBoundedList(data.invitedUids, 16))
+        && (!('nitroAllowed' in data) || data.nitroAllowed is bool)
+        && (!('collisionsEnabled' in data) || data.collisionsEnabled is bool)
+        && (!('raceStartTimeMs' in data) || (data.raceStartTimeMs is number && data.raceStartTimeMs >= 0));
+    }
+
+    // Validation Blueprint: RoomParticipantState (/rooms/{roomId}/participants/{userId})
+    function isValidRoomParticipant(data, userId) {
+      return data.keys().hasAll(['uid', 'username', 'carId', 'ready', 'connected', 'gridSlot', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'username', 'avatarId', 'avatarUrl', 'carId', 'carCustom',
+          'upgrades', 'driverId', 'driverCustomization', 'rankTitle',
+          'racingPoints', 'ready', 'connected', 'isHost', 'gridSlot',
+          'pingMs', 'sync', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isNonEmptyStr(data.username, 1, 24)
+        && isValidId(data.carId) && data.carId.size() <= 64
+        && (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 64))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300))
+        && (!('carCustom' in data) || data.carCustom is map)
+        && (!('upgrades' in data) || data.upgrades is map)
+        && (!('driverId' in data) || (data.driverId is string && data.driverId.size() <= 64))
+        && (!('driverCustomization' in data) || data.driverCustomization is map)
+        && (!('rankTitle' in data) || (data.rankTitle is string && data.rankTitle.size() <= 40))
+        && (!('racingPoints' in data) || (data.racingPoints is number && data.racingPoints >= 0 && data.racingPoints <= 1000000))
+        && data.ready is bool
+        && data.connected is bool
+        && (!('isHost' in data) || data.isHost is bool)
+        && data.gridSlot is number && data.gridSlot >= 0 && data.gridSlot <= 7
+        && (!('pingMs' in data) || (data.pingMs is number && data.pingMs >= 0 && data.pingMs <= 5000))
+        && (!('sync' in data) || data.sync is map);
+    }
+
+    // Validation Blueprint: RoomCodeLookup (/roomCodes/{code})
+    function isValidRoomCodeLookup(data, code) {
+      return data.keys().hasAll(['code', 'roomId', 'hostId', 'createdAt'])
+        && data.keys().hasOnly(['code', 'roomId', 'hostId', 'createdAt'])
+        && code is string && code.size() >= 4 && code.size() <= 12 && code.matches('^[A-Z0-9]+$')
+        && data.code == code
+        && isValidId(data.roomId) && data.roomId.size() <= 64
+        && isValidId(data.hostId);
+    }
+
+    // Validation Blueprint: RoomInviteRecord (/roomInvites/{inviteId})
+    function isValidRoomInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'inviteId', 'roomId', 'roomCode', 'roomName', 'mode',
+          'environmentId', 'fromUid', 'fromName', 'toUid', 'sentAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'inviteId', 'roomId', 'roomCode', 'roomName', 'mode',
+          'environmentId', 'fromUid', 'fromName', 'toUid', 'sentAtMs', 'createdAt'
+        ])
+        && isValidId(inviteId) && inviteId.size() <= 64
+        && data.inviteId == inviteId
+        && isValidId(data.roomId) && data.roomId.size() <= 64
+        && data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 12 && data.roomCode.matches('^[A-Z0-9]+$')
+        && isNonEmptyStr(data.roomName, 1, 48)
+        && isNonEmptyStr(data.mode, 2, 32)
+        && isNonEmptyStr(data.environmentId, 2, 32)
+        && isValidId(data.fromUid)
+        && isNonEmptyStr(data.fromName, 1, 24)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.sentAtMs is number && data.sentAtMs >= 0;
     }
 
     // Validation Blueprint: NicknameReservation (/nicknames/{nicknameKey})
@@ -437,6 +504,7 @@ service cloud.firestore {
           || existing().hostId == request.auth.uid
           || request.auth.uid in existing().participantIds
           || ('invitedUids' in existing() && request.auth.uid in existing().invitedUids)
+          || exists(/databases/$(database)/documents/roomCodes/$(existing().code))
         );
       allow list: if isSignedIn()
         && (
@@ -461,13 +529,18 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (existing().hostId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'participantIds', 'invitedUids', 'laps', 'environmentId', 'updatedAt']))
+          (existing().hostId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'status', 'participantIds', 'invitedUids', 'laps', 'maxPlayers',
+            'visibility', 'environmentId', 'nitroAllowed', 'collisionsEnabled',
+            'raceStartTimeMs', 'updatedAt'
+          ]))
           || (
             request.auth.uid != existing().hostId
             && (
               existing().visibility == 'public'
               || request.auth.uid in existing().participantIds
               || ('invitedUids' in existing() && request.auth.uid in existing().invitedUids)
+              || (existing().status == 'waiting' && exists(/databases/$(database)/documents/roomCodes/$(existing().code)))
             )
             && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'updatedAt'])
           )
@@ -475,6 +548,58 @@ service cloud.firestore {
       allow delete: if isValidId(roomId)
         && isSignedIn()
         && (existing().hostId == request.auth.uid || isAdmin());
+
+      // 6b. Live Per-Player Lobby State & Race Telemetry (/rooms/{roomId}/participants/{userId})
+      match /participants/{userId} {
+        allow get, list: if isValidId(roomId) && isSignedIn();
+        allow create: if isValidId(roomId)
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidRoomParticipant(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(roomId)
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidRoomParticipant(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(roomId)
+          && isValidId(userId)
+          && isSignedIn()
+          && (
+            request.auth.uid == userId
+            || get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+            || isAdmin()
+          );
+      }
+    }
+
+    // 7. Exact-Code Room Lookup (/roomCodes/{code}) — non-enumerable
+    match /roomCodes/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidRoomCodeLookup(incoming(), code)
+        && incoming().hostId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && (existing().hostId == request.auth.uid || isAdmin());
+    }
+
+    // 8. Real-Time Room Invites & 1v1 Challenges (/roomInvites/{inviteId})
+    match /roomInvites/{inviteId} {
+      allow get: if isSignedIn()
+        && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && resource.data.toUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidRoomInvite(incoming(), inviteId)
+        && incoming().fromUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin());
     }
   }
 }
