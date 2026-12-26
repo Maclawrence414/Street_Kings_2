@@ -60,8 +60,8 @@ class MusicPlayer {
     if (!this.decks) {
       const a = new Audio();
       const b = new Audio();
-      a.preload = 'auto';
-      b.preload = 'auto';
+      a.preload = 'none';
+      b.preload = 'none';
       a.crossOrigin = 'anonymous';
       b.crossOrigin = 'anonymous';
 

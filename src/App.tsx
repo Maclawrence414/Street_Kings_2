@@ -1,18 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { musicPlayer } from './audio/musicPlayer';
 import { soundEngine } from './audio/soundEngine';
-import { AuthModal } from './components/AuthModal';
-import { CharacterView } from './components/CharacterView';
-import { DealershipView } from './components/DealershipView';
-import { GarageView } from './components/GarageView';
 import { HubLayout, HubTab } from './components/HubLayout';
-import { MultiplayerHub } from './components/MultiplayerHub';
-import { NicknameModal } from './components/NicknameModal';
 import { PlayHub } from './components/PlayHub';
-import { RaceView } from './components/RaceView';
-import { RivalsCareerView } from './components/RivalsCareerView';
-import { SettingsModal } from './components/SettingsModal';
-import { StatsView } from './components/StatsView';
+
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const CharacterView = lazy(() => import('./components/CharacterView').then((m) => ({ default: m.CharacterView })));
+const DealershipView = lazy(() => import('./components/DealershipView').then((m) => ({ default: m.DealershipView })));
+const GarageView = lazy(() => import('./components/GarageView').then((m) => ({ default: m.GarageView })));
+const MultiplayerHub = lazy(() => import('./components/MultiplayerHub').then((m) => ({ default: m.MultiplayerHub })));
+const NicknameModal = lazy(() => import('./components/NicknameModal').then((m) => ({ default: m.NicknameModal })));
+const RaceView = lazy(() => import('./components/RaceView').then((m) => ({ default: m.RaceView })));
+const RivalsCareerView = lazy(() =>
+  import('./components/RivalsCareerView').then((m) => ({ default: m.RivalsCareerView }))
+);
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ default: m.StatsView })));
 import { useAuth } from './contexts/AuthContext';
 import { createDefaultCustomization, DEFAULT_UPGRADES } from './data/cars';
 import { CHAMPIONSHIPS } from './data/rivals';
@@ -77,16 +80,17 @@ export default function App() {
   const lastCloudSyncJsonRef = useRef<string>('');
   const cloudSyncTimerRef = useRef<number | null>(null);
   const finishedRaceIdsRef = useRef<Set<string>>(new Set());
+  const lastOnlineRoomIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!splashOpen) return;
-    const t1 = window.setTimeout(() => setSplashProgress(100), 120);
+    const t1 = window.setTimeout(() => setSplashProgress(100), 60);
     const t2 = window.setTimeout(() => {
       setSplashOpen(false);
       if (!save.settings.tutorialCompleted) {
         setTutorialPromptOpen(true);
       }
-    }, 1450);
+    }, 450);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
@@ -117,6 +121,7 @@ export default function App() {
       setMpRoom(null);
       setInvites([]);
       lastCloudSyncJsonRef.current = '';
+      lastOnlineRoomIdRef.current = null;
       multiplayerClient.disconnect();
       return;
     }
@@ -166,7 +171,7 @@ export default function App() {
         cloudRecord.achievements,
         user.photoURL || undefined
       ).catch((err) => console.error('Cloud save sync failed:', err));
-    }, 1800);
+    }, 3500);
 
     return () => {
       if (cloudSyncTimerRef.current) {
@@ -180,7 +185,11 @@ export default function App() {
     const unsubRoom = multiplayerClient.onRoom((room) => {
       setMpRoom(room);
       if (user) {
-        void setOnlineStatus(user.uid, true, room?.roomId || '');
+        const nextRoomId = room?.roomId || '';
+        if (lastOnlineRoomIdRef.current !== nextRoomId) {
+          lastOnlineRoomIdRef.current = nextRoomId;
+          void setOnlineStatus(user.uid, true, nextRoomId);
+        }
       }
     });
     const unsubPresence = multiplayerClient.onPresence((count) => {
@@ -532,23 +541,36 @@ export default function App() {
 
   if (activeRace) {
     return (
-      <RaceView
-        config={activeRace}
-        save={save}
-        onUpdateSettings={handleUpdateSettings}
-        onCompleteRace={handleCompleteRace}
-        onNextChampionshipRound={(nextCfg) => setActiveRace(nextCfg)}
-        onReturnToLobby={() => {
-          setActiveRace(null);
-          setActiveTab('multiplayer');
-        }}
-        onExitToHub={() => {
-          if (activeRace.multiplayer) {
-            multiplayerClient.leaveRoom();
-          }
-          setActiveRace(null);
-        }}
-      />
+      <Suspense
+        fallback={
+          <div className="w-screen h-screen bg-[#0B0D11] flex items-center justify-center">
+            <div className="text-center space-y-2">
+              <div className="font-display text-2xl font-bold text-amber-400 tracking-wider">LOADING TRACK</div>
+              <div className="w-40 h-1 bg-white/10 rounded-full overflow-hidden mx-auto">
+                <div className="h-full w-2/3 bg-amber-500 animate-pulse" />
+              </div>
+            </div>
+          </div>
+        }
+      >
+        <RaceView
+          config={activeRace}
+          save={save}
+          onUpdateSettings={handleUpdateSettings}
+          onCompleteRace={handleCompleteRace}
+          onNextChampionshipRound={(nextCfg) => setActiveRace(nextCfg)}
+          onReturnToLobby={() => {
+            setActiveRace(null);
+            setActiveTab('multiplayer');
+          }}
+          onExitToHub={() => {
+            if (activeRace.multiplayer) {
+              multiplayerClient.leaveRoom();
+            }
+            setActiveRace(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -572,7 +594,7 @@ export default function App() {
           <div className="max-w-xs mx-auto space-y-2">
             <div className="h-1.5 bg-white/15 rounded-full overflow-hidden">
               <div
-                className="h-full bg-amber-500 transition-all duration-1000 ease-out"
+                className="h-full bg-amber-500 transition-all duration-300 ease-out"
                 style={{ width: `${splashProgress}%` }}
               />
             </div>
@@ -617,88 +639,98 @@ export default function App() {
         pendingInviteCount={invites.length}
         save={save}
       >
-        {activeTab === 'play' && (
-          <PlayHub
-            save={save}
-            onStartRace={handleStartRace}
-            onNavigate={(tab) => setActiveTab(tab)}
-          />
-        )}
-        {activeTab === 'multiplayer' && (
-          <MultiplayerHub
-            save={save}
-            cloudRecord={cloudRecord}
-            room={mpRoom}
-            onlineCount={onlineCount}
-            invites={invites}
-            onDismissInvite={(id) => setInvites((prev) => prev.filter((i) => i.inviteId !== id))}
-            onOpenAuth={() => setAuthModalOpen(true)}
-          />
-        )}
-        {activeTab === 'garage' && (
-          <GarageView
-            save={save}
-            onSelectCar={handleSelectCar}
-            onBuyUpgrade={handleBuyUpgrade}
-            onApplyCustomization={handleApplyCustomization}
-          />
-        )}
-        {activeTab === 'dealership' && (
-          <DealershipView
-            save={save}
-            onBuyCar={handleBuyCar}
-            onSelectCar={handleSelectCar}
-            onOpenGarage={() => setActiveTab('garage')}
-          />
-        )}
-        {activeTab === 'driver' && (
-          <CharacterView
-            key={driverSection}
-            save={save}
-            mpStats={cloudRecord?.multiplayerStats}
-            achievements={cloudRecord?.achievements}
-            initialSection={driverSection}
-            onSelectDriver={handleSelectDriver}
-            onUnlockDriver={handleUnlockDriver}
-            onUpdateCustomization={handleUpdateDriverCustomization}
-            onSelectAvatar={handleSelectAvatar}
-          />
-        )}
-        {activeTab === 'rivals' && (
-          <RivalsCareerView save={save} onStartRace={handleStartRace} />
-        )}
-        {activeTab === 'stats' && (
-          <StatsView
-            save={save}
-            nickname={cloudRecord?.username || save.nickname}
-            lastNicknameChangeAt={cloudRecord?.lastNicknameChangeAt ?? save.lastNicknameChangeAt}
-            mpStats={cloudRecord?.multiplayerStats}
-            achievements={cloudRecord?.achievements}
-            onEditNickname={() => setNicknameModalOpen(true)}
-            onChooseAvatar={() => {
-              setDriverSection('avatars');
-              setActiveTab('driver');
-            }}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="py-16 flex items-center justify-center">
+              <div className="text-xs font-mono-tabular text-slate-400">Loading view…</div>
+            </div>
+          }
+        >
+          {activeTab === 'play' && (
+            <PlayHub
+              save={save}
+              onStartRace={handleStartRace}
+              onNavigate={(tab) => setActiveTab(tab)}
+            />
+          )}
+          {activeTab === 'multiplayer' && (
+            <MultiplayerHub
+              save={save}
+              cloudRecord={cloudRecord}
+              room={mpRoom}
+              onlineCount={onlineCount}
+              invites={invites}
+              onDismissInvite={(id) => setInvites((prev) => prev.filter((i) => i.inviteId !== id))}
+              onOpenAuth={() => setAuthModalOpen(true)}
+            />
+          )}
+          {activeTab === 'garage' && (
+            <GarageView
+              save={save}
+              onSelectCar={handleSelectCar}
+              onBuyUpgrade={handleBuyUpgrade}
+              onApplyCustomization={handleApplyCustomization}
+            />
+          )}
+          {activeTab === 'dealership' && (
+            <DealershipView
+              save={save}
+              onBuyCar={handleBuyCar}
+              onSelectCar={handleSelectCar}
+              onOpenGarage={() => setActiveTab('garage')}
+            />
+          )}
+          {activeTab === 'driver' && (
+            <CharacterView
+              key={driverSection}
+              save={save}
+              mpStats={cloudRecord?.multiplayerStats}
+              achievements={cloudRecord?.achievements}
+              initialSection={driverSection}
+              onSelectDriver={handleSelectDriver}
+              onUnlockDriver={handleUnlockDriver}
+              onUpdateCustomization={handleUpdateDriverCustomization}
+              onSelectAvatar={handleSelectAvatar}
+            />
+          )}
+          {activeTab === 'rivals' && (
+            <RivalsCareerView save={save} onStartRace={handleStartRace} />
+          )}
+          {activeTab === 'stats' && (
+            <StatsView
+              save={save}
+              nickname={cloudRecord?.username || save.nickname}
+              lastNicknameChangeAt={cloudRecord?.lastNicknameChangeAt ?? save.lastNicknameChangeAt}
+              mpStats={cloudRecord?.multiplayerStats}
+              achievements={cloudRecord?.achievements}
+              onEditNickname={() => setNicknameModalOpen(true)}
+              onChooseAvatar={() => {
+                setDriverSection('avatars');
+                setActiveTab('driver');
+              }}
+            />
+          )}
+        </Suspense>
       </HubLayout>
 
       {settingsOpen && (
-        <SettingsModal
-          settings={save.settings}
-          onUpdateSettings={handleUpdateSettings}
-          onResetSave={handleResetSave}
-          onStartTutorial={(practiceMode) => {
-            handleStartRace({
-              mode: 'quick_race',
-              environmentId: 'suburban',
-              laps: practiceMode ? 2 : 1,
-              difficulty: 'Beginner',
-              tutorial: { active: true, practiceMode },
-            });
-          }}
-          onClose={() => setSettingsOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            settings={save.settings}
+            onUpdateSettings={handleUpdateSettings}
+            onResetSave={handleResetSave}
+            onStartTutorial={(practiceMode) => {
+              handleStartRace({
+                mode: 'quick_race',
+                environmentId: 'suburban',
+                laps: practiceMode ? 2 : 1,
+                difficulty: 'Beginner',
+                tutorial: { active: true, practiceMode },
+              });
+            }}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Suspense>
       )}
 
       {tutorialPromptOpen && !activeRace && (
@@ -768,23 +800,27 @@ export default function App() {
       )}
 
       {authModalOpen && (
-        <AuthModal
-          onAuthenticated={(uname) => {
-            preferredUsernameRef.current = uname;
-          }}
-          onClose={() => setAuthModalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <AuthModal
+            onAuthenticated={(uname) => {
+              preferredUsernameRef.current = uname;
+            }}
+            onClose={() => setAuthModalOpen(false)}
+          />
+        </Suspense>
       )}
 
       {nicknameModalOpen && (
-        <NicknameModal
-          currentNickname={cloudRecord?.username || save.nickname || ''}
-          lastNicknameChangeAt={cloudRecord?.lastNicknameChangeAt ?? save.lastNicknameChangeAt}
-          uid={user?.uid}
-          isInitialSetup={Boolean(user && cloudRecord?.needsNicknameSetup)}
-          onSuccess={handleNicknameUpdated}
-          onClose={() => setNicknameModalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <NicknameModal
+            currentNickname={cloudRecord?.username || save.nickname || ''}
+            lastNicknameChangeAt={cloudRecord?.lastNicknameChangeAt ?? save.lastNicknameChangeAt}
+            uid={user?.uid}
+            isInitialSetup={Boolean(user && cloudRecord?.needsNicknameSetup)}
+            onSuccess={handleNicknameUpdated}
+            onClose={() => setNicknameModalOpen(false)}
+          />
+        </Suspense>
       )}
     </>
   );

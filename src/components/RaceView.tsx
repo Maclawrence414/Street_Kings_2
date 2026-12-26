@@ -145,6 +145,11 @@ export function RaceView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config, runNonce]);
 
+  // Apply live graphics, FPS cap, audio & HUD changes without restarting the race
+  useEffect(() => {
+    engineRef.current?.updateSettings(save.settings);
+  }, [save.settings]);
+
   useEffect(() => {
     if (result) {
       musicPlayer.setSection('victory', true);
@@ -218,10 +223,12 @@ export function RaceView({
     },
   });
 
-  // Minimap SVG path transform
-  const minimapData = useMemo(() => {
-    if (!hud || hud.trackPath.length === 0) return null;
-    const { minX, minY, maxX, maxY } = hud.trackBounds;
+  // Static minimap SVG path (recomputed only when track geometry reference changes, not every frame)
+  const minimapGeometry = useMemo(() => {
+    const trackPath = hud?.trackPath;
+    const trackBounds = hud?.trackBounds;
+    if (!trackPath || !trackBounds || trackPath.length === 0) return null;
+    const { minX, minY, maxX, maxY } = trackBounds;
     const spanX = Math.max(1, maxX - minX);
     const spanY = Math.max(1, maxY - minY);
     const size = 128;
@@ -230,21 +237,28 @@ export function RaceView({
     const offX = (size - spanX * scale) * 0.5;
     const offY = (size - spanY * scale) * 0.5;
 
-    const toPt = (x: number, y: number) => ({
-      px: offX + (x - minX) * scale,
-      py: offY + (y - minY) * scale,
-    });
+    const d =
+      trackPath
+        .map((pt, i) => {
+          const px = offX + (pt.x - minX) * scale;
+          const py = offY + (pt.y - minY) * scale;
+          return `${i === 0 ? 'M' : 'L'}${px.toFixed(1)},${py.toFixed(1)}`;
+        })
+        .join(' ') + ' Z';
 
-    const d = hud.trackPath
-      .map((pt, i) => {
-        const { px, py } = toPt(pt.x, pt.y);
-        return `${i === 0 ? 'M' : 'L'}${px.toFixed(1)},${py.toFixed(1)}`;
-      })
-      .join(' ') + ' Z';
+    return { size, d, minX, minY, scale, offX, offY };
+  }, [hud?.trackPath, hud?.trackBounds]);
 
-    const dots = hud.racersMinimap.map((r) => ({ ...r, ...toPt(r.x, r.y) }));
+  const minimapData = useMemo(() => {
+    if (!minimapGeometry || !hud) return null;
+    const { minX, minY, scale, offX, offY, size, d } = minimapGeometry;
+    const dots = hud.racersMinimap.map((r) => ({
+      ...r,
+      px: offX + (r.x - minX) * scale,
+      py: offY + (r.y - minY) * scale,
+    }));
     return { size, d, dots };
-  }, [hud]);
+  }, [minimapGeometry, hud]);
 
   const championshipNextConfig = useMemo(() => {
     if (config.mode !== 'championship' || !config.championshipId || result === null) return null;
@@ -360,8 +374,31 @@ export function RaceView({
             )}
           </div>
 
-          {/* Top-Right: Minimap & Pause Button */}
-          <div className="flex items-start gap-3">
+          {/* Top-Right: Optional FPS Monitor, Minimap & Pause Button */}
+          <div className="flex items-start gap-2.5 sm:gap-3">
+            {save.settings.showFpsCounter && hud.perf && (
+              <div className="bg-[#0B0D11]/82 backdrop-blur-md border border-white/10 rounded-xl px-2.5 py-1.5 font-mono-tabular text-[10px] leading-tight text-right">
+                <div className="flex items-center justify-end gap-1.5">
+                  <span
+                    className={`font-bold text-xs ${
+                      hud.perf.avgFps >= 52
+                        ? 'text-emerald-400'
+                        : hud.perf.avgFps >= 32
+                          ? 'text-amber-400'
+                          : 'text-red-400'
+                    }`}
+                  >
+                    {hud.perf.fps} FPS
+                  </span>
+                  <span className="text-slate-400 uppercase">{hud.perf.preset}</span>
+                </div>
+                <div className="text-slate-400">
+                  {hud.perf.frameMs.toFixed(1)}ms · lo {hud.perf.lowFps}
+                  {hud.perf.renderScale < 0.99 ? ` · ${Math.round(hud.perf.renderScale * 100)}%` : ''}
+                </div>
+              </div>
+            )}
+
             {save.settings.minimapVisible && minimapData && (
               <div className="hidden sm:block bg-[#0B0D11]/80 backdrop-blur-md border border-white/10 rounded-xl p-1.5">
                 <svg width={minimapData.size} height={minimapData.size} viewBox={`0 0 ${minimapData.size} ${minimapData.size}`}>

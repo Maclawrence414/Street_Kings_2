@@ -1043,12 +1043,18 @@ export function drawCarStudioView(
 
     if (custom.neonColor) {
       ctx.save();
-      ctx.shadowColor = custom.neonColor;
-      ctx.shadowBlur = 22;
       ctx.fillStyle = custom.neonColor;
+      ctx.globalAlpha = 0.16;
+      ctx.beginPath();
+      ctx.ellipse(0, groundY + 4, halfL * 1.12, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.3;
+      ctx.beginPath();
+      ctx.ellipse(0, groundY + 4, halfL * 0.98, 6.5, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.globalAlpha = 0.55;
       ctx.beginPath();
-      ctx.ellipse(0, groundY + 4, halfL * 0.92, 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, groundY + 4, halfL * 0.86, 4.2, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -1379,12 +1385,18 @@ export function drawCarStudioView(
 
   if (custom.neonColor) {
     ctx.save();
-    ctx.shadowColor = custom.neonColor;
-    ctx.shadowBlur = 22;
     ctx.fillStyle = custom.neonColor;
+    ctx.globalAlpha = 0.16;
+    ctx.beginPath();
+    ctx.ellipse(0, groundY + 4, halfW * 1.32, 9.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.3;
+    ctx.beginPath();
+    ctx.ellipse(0, groundY + 4, halfW * 1.16, 6.8, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.globalAlpha = 0.55;
     ctx.beginPath();
-    ctx.ellipse(0, groundY + 4, halfW * 1.05, 5, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, groundY + 4, halfW * 1.0, 4.5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -1499,8 +1511,10 @@ export function drawCarStudioView(
     for (const side of [-1, 1]) {
       ctx.save();
       if (state.headlightsOn) {
-        ctx.shadowColor = '#FEF9C3';
-        ctx.shadowBlur = 14;
+        ctx.fillStyle = 'rgba(254, 249, 195, 0.28)';
+        ctx.beginPath();
+        ctx.ellipse(side * (halfW * 0.67), beltY + 7, halfW * 0.32, 8.5, 0, 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.fillStyle = state.headlightsOn ? '#FEF9C3' : '#CBD5E1';
       if (headlightStyle === 'wedge' || headlightStyle === 'hyper') {
@@ -1565,8 +1579,8 @@ export function drawCarStudioView(
     }
 
     ctx.save();
-    ctx.shadowColor = '#EF4444';
-    ctx.shadowBlur = state.braking ? 18 : 10;
+    ctx.fillStyle = state.braking ? 'rgba(255, 46, 46, 0.28)' : 'rgba(239, 68, 68, 0.16)';
+    ctx.fillRect(-halfW * 0.94, beltY + 1, halfW * 1.88, state.braking ? 13 : 10);
     ctx.fillStyle = state.braking ? '#FF2E2E' : '#EF4444';
     if (bodyStyle === 'hyper_proto' || bodyStyle === 'muscle_sedan') {
       ctx.fillRect(-halfW * 0.86, beltY + 5, halfW * 1.72, 4);

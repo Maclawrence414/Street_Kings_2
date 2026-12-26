@@ -22,8 +22,32 @@ import {
 } from '../types/game';
 import { multiplayerClient } from '../services/multiplayerClient';
 import { getDifficultyMeta, normalizeDifficulty } from '../utils/difficulty';
+import {
+  FramePerfMonitor,
+  getGraphicsConfig,
+  GraphicsPresetConfig,
+  PerfSnapshot,
+} from '../utils/performance';
 import { drawDetailedCar } from './carRenderer';
-import { BuiltTrack, buildTrack, findClosestSample, SceneryProp } from './trackGeometry';
+import {
+  BuiltTrack,
+  buildTrack,
+  findClosestSample,
+  makeCellKey,
+  PROP_CELL_SIZE,
+  SceneryProp,
+} from './trackGeometry';
+
+const ROAD_TILE_WORLD_SIZE = 1024;
+const ROAD_TILE_PAD = 48;
+
+interface CachedRoadTile {
+  key: number;
+  tx: number;
+  ty: number;
+  canvas: HTMLCanvasElement;
+  lastUsedFrame: number;
+}
 
 const TUTORIAL_STEPS: TutorialStepId[] = [
   'accelerate',
@@ -78,6 +102,7 @@ export interface HudSnapshot {
   sectionType: SectionType;
   inputState: TouchInputState;
   tutorial?: TutorialSnapshot;
+  perf?: PerfSnapshot;
 }
 
 interface RacerEntity {
@@ -284,6 +309,36 @@ export class RaceEngine {
   private tutorialPauseButtonHeld = false;
   private adaptivePlayerFactor = 1.0;
 
+  // Performance, graphics preset & caching subsystems
+  private gfxConfig: GraphicsPresetConfig;
+  private perfMonitor = new FramePerfMonitor();
+  private lastPerfSnapshot: PerfSnapshot | undefined;
+  private frameCounter = 0;
+  private lastFrameRenderMs = 0;
+  private gamepadConnected = false;
+  private cachedLabelWidths = new Map<string, number>();
+  private roadTiles = new Map<number, CachedRoadTile>();
+  private roadSampleTileBuckets = new Map<number, number[]>();
+  private streetLightSprites = new Map<string, HTMLCanvasElement>();
+  private tunnelLightSprite: HTMLCanvasElement | null = null;
+  private trafficHeadlightSprite: HTMLCanvasElement | null = null;
+  private cachedScreenW = 0;
+  private cachedScreenH = 0;
+  private cachedNightVig: CanvasGradient | null = null;
+  private cachedHeatGrad: CanvasGradient | null = null;
+  private cachedNitroVig: CanvasGradient | null = null;
+  private cachedBgPatternColor = '';
+  private handleGamepadConnected = (): void => {
+    this.gamepadConnected = true;
+  };
+  private handleGamepadDisconnected = (): void => {
+    if (typeof navigator !== 'undefined' && navigator.getGamepads) {
+      this.gamepadConnected = navigator.getGamepads().some((p) => Boolean(p && p.connected));
+    } else {
+      this.gamepadConnected = false;
+    }
+  };
+
   constructor(
     canvas: HTMLCanvasElement,
     config: RaceConfig,
@@ -301,6 +356,7 @@ export class RaceEngine {
     this.config = config;
     this.save = save;
     this.settings = save.settings;
+    this.gfxConfig = getGraphicsConfig(this.settings.graphicsQuality);
     const activeDriver = DRIVER_BUILDS.find((d) => d.id === save.activeDriverId) || DRIVER_BUILDS[0];
     this.playerPerks = activeDriver.perks;
     this.onHudUpdate = callbacks.onHudUpdate;
@@ -309,6 +365,8 @@ export class RaceEngine {
 
     this.env = ENVIRONMENTS.find((e) => e.id === config.environmentId) || ENVIRONMENTS[0];
     this.track = buildTrack(this.env);
+    this.indexRoadSampleTiles();
+    this.buildGlowSprites();
     this.tutorialActive = Boolean(config.tutorial?.active);
     this.tutorialPractice = Boolean(config.tutorial?.practiceMode);
 
@@ -750,10 +808,13 @@ export class RaceEngine {
     nitro: boolean;
   } {
     const empty = { throttle: false, brake: false, left: false, right: false, drift: false, nitro: false };
-    if (typeof navigator === 'undefined' || !navigator.getGamepads) return empty;
+    if (!this.gamepadConnected || typeof navigator === 'undefined' || !navigator.getGamepads) return empty;
     const pads = navigator.getGamepads();
     const pad = pads.find((p) => p && p.connected);
-    if (!pad) return empty;
+    if (!pad) {
+      this.gamepadConnected = false;
+      return empty;
+    }
     const axisX = pad.axes[0] ?? 0;
     const rt = pad.buttons[7]?.value ?? 0;
     const lt = pad.buttons[6]?.value ?? 0;
@@ -776,22 +837,78 @@ export class RaceEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('gamepadconnected', this.handleGamepadConnected);
+    window.addEventListener('gamepaddisconnected', this.handleGamepadDisconnected);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  public updateSettings(next: GameSettings): void {
+    const prevPreset = this.gfxConfig.preset;
+    const prevRes = this.gfxConfig.roadTileResolution;
+    this.settings = next;
+    this.gfxConfig = getGraphicsConfig(next.graphicsQuality);
+    if (this.gfxConfig.preset !== prevPreset) {
+      this.perfMonitor.reset();
+    }
+    if (this.gfxConfig.roadTileResolution !== prevRes) {
+      this.roadTiles.clear();
+    }
+    soundEngine.setVolumes(next.masterVolume, next.sfxVolume, next.musicVolume);
+  }
+
+  private getEffectiveFpsCap(): number {
+    if (typeof this.settings.targetFps === 'number' && this.settings.targetFps > 0) {
+      return this.settings.targetFps;
+    }
+    return this.gfxConfig.defaultFpsCap;
   }
 
   public start(): void {
     this.lastTimestamp = performance.now();
+    this.lastFrameRenderMs = this.lastTimestamp;
     const loop = (now: number) => {
       if (this.destroyed) return;
-      const rawDt = (now - this.lastTimestamp) / 1000;
+      this.rafId = requestAnimationFrame(loop);
+
+      // Pause heavy GPU/CPU work while tab is hidden (keep multiplayer sync ticking cleanly)
+      if (document.hidden && !this.config.multiplayer) {
+        this.lastTimestamp = now;
+        return;
+      }
+
+      const fpsCap = this.getEffectiveFpsCap();
+      if (fpsCap > 0) {
+        const minIntervalMs = 1000 / fpsCap;
+        if (now - this.lastFrameRenderMs < minIntervalMs * 0.92) {
+          return;
+        }
+      }
+      const rawDtMs = now - this.lastTimestamp;
       this.lastTimestamp = now;
-      const dt = Math.min(0.05, Math.max(0.001, rawDt));
+      this.lastFrameRenderMs = now;
+      const clampedDt = Math.min(0.05, Math.max(0.001, rawDtMs * 0.001));
 
       if (!this.paused || this.config.multiplayer) {
-        this.update(dt);
+        // Sub-step physics if frame took >25ms so steering, drift & collisions feel crisp at all FPS
+        if (clampedDt > 0.025) {
+          const half = clampedDt * 0.5;
+          this.update(half);
+          this.update(half);
+        } else {
+          this.update(clampedDt);
+        }
       }
-      this.render();
-      this.rafId = requestAnimationFrame(loop);
+
+      if (!document.hidden) {
+        this.render();
+      }
+
+      const autoScale = (this.settings.graphicsQuality ?? 'auto') === 'auto';
+      const perf = this.perfMonitor.recordFrame(rawDtMs, autoScale, this.gfxConfig.minDprScale);
+      if (perf) {
+        perf.preset = this.gfxConfig.preset;
+        this.lastPerfSnapshot = perf;
+      }
     };
     this.rafId = requestAnimationFrame(loop);
   }
@@ -809,11 +926,22 @@ export class RaceEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('gamepadconnected', this.handleGamepadConnected);
+    window.removeEventListener('gamepaddisconnected', this.handleGamepadDisconnected);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     for (const unsub of this.mpUnsubscribes) {
       unsub();
     }
     this.mpUnsubscribes = [];
+    this.roadTiles.clear();
+    this.roadSampleTileBuckets.clear();
+    this.streetLightSprites.clear();
+    this.tunnelLightSprite = null;
+    this.trafficHeadlightSprite = null;
+    this.cachedLabelWidths.clear();
+    this.cachedNightVig = null;
+    this.cachedHeatGrad = null;
+    this.cachedNitroVig = null;
     soundEngine.stopEngineLoop();
     soundEngine.stopRaceMusic();
   }
@@ -1245,8 +1373,8 @@ export class RaceEngine {
     const considerObstacle = (ox: number, oy: number, oSpeed: number, halfWidth: number, isRacer: boolean) => {
       const dx = ox - r.x;
       const dy = oy - r.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > 310 || dist < 1) return;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > 96100 || distSq < 1) return; // 310^2 early-out (zero sqrt!)
       const fwdDot = dx * fwdX + dy * fwdY;
       const latDot = -dx * fwdY + dy * fwdX;
 
@@ -1591,74 +1719,76 @@ export class RaceEngine {
     r.suspensionPhase += dt * (4 + speedNorm * 22);
     r.hitFlash = Math.max(0, r.hitFlash - dt * 5.2);
 
-    // Emit tire smoke, skidmarks, water spray, gravel dust
-    if (this.settings.particleQuality !== 'low') {
-      const rearX = r.x - newFwdX * (r.car.chassis.length * 0.36);
-      const rearY = r.y - newFwdY * (r.car.chassis.length * 0.36);
-      const halfW = r.car.chassis.width * 0.42;
+    // Emit tire smoke, skidmarks, water spray, gravel dust scaled to active graphics preset
+    const pMult = this.settings.particleQuality === 'low' ? 0.25 : this.gfxConfig.particleMultiplier;
+    const allowParticles = this.settings.particleQuality !== 'low' && this.particles.length < this.gfxConfig.maxParticles;
+    const rearX = r.x - newFwdX * (r.car.chassis.length * 0.36);
+    const rearY = r.y - newFwdY * (r.car.chassis.length * 0.36);
+    const halfW = r.car.chassis.width * 0.42;
 
-      if (r.drifting || (r.braking && speedMag > 210)) {
-        for (const side of [-1, 1]) {
-          const wx = rearX + newRightX * halfW * side;
-          const wy = rearY + newRightY * halfW * side;
-          this.skids.push({
-            x1: wx,
-            y1: wy,
-            x2: wx - r.vx * dt * 1.15,
-            y2: wy - r.vy * dt * 1.15,
-            alpha: 0.42,
-            width: 4.5,
-          });
-        }
-        if (this.skids.length > 520) this.skids.splice(0, 20);
-
-        if (Math.random() < (this.settings.particleQuality === 'high' ? 0.75 : 0.4)) {
-          this.particles.push({
-            x: rearX + (Math.random() - 0.5) * 18,
-            y: rearY + (Math.random() - 0.5) * 18,
-            vx: -r.vx * 0.12 + (Math.random() - 0.5) * 28,
-            vy: -r.vy * 0.12 + (Math.random() - 0.5) * 28,
-            size: 6 + Math.random() * 6,
-            grow: 22,
-            alpha: 0.45,
-            life: 0.55,
-            maxLife: 0.55,
-            color: offRoad ? '#A8A29E' : '#E5E7EB',
-            kind: offRoad ? 'dust' : 'smoke',
-          });
-        }
-      } else if (this.env.roadCondition === 'wet' && speedMag > 190 && Math.random() < 0.45) {
-        this.particles.push({
-          x: rearX + (Math.random() - 0.5) * 22,
-          y: rearY + (Math.random() - 0.5) * 22,
-          vx: -r.vx * 0.18 + (Math.random() - 0.5) * 35,
-          vy: -r.vy * 0.18 + (Math.random() - 0.5) * 35,
-          size: 4,
-          grow: 15,
-          alpha: 0.3,
-          life: 0.35,
-          maxLife: 0.35,
-          color: '#BAE6FD',
-          kind: 'spray',
+    if (r.drifting || (r.braking && speedMag > 210)) {
+      for (const side of [-1, 1]) {
+        const wx = rearX + newRightX * halfW * side;
+        const wy = rearY + newRightY * halfW * side;
+        this.skids.push({
+          x1: wx,
+          y1: wy,
+          x2: wx - r.vx * dt * 1.15,
+          y2: wy - r.vy * dt * 1.15,
+          alpha: 0.4,
+          width: 4.5,
         });
       }
+      if (this.skids.length > this.gfxConfig.maxSkids) {
+        this.skids.splice(0, this.skids.length - this.gfxConfig.maxSkids);
+      }
 
-      // Nitro exhaust embers & slipstream motion particles
-      if (r.nitroActive && Math.random() < 0.85) {
+      if (allowParticles && Math.random() < 0.72 * pMult) {
         this.particles.push({
-          x: rearX - newFwdX * 14 + (Math.random() - 0.5) * 12,
-          y: rearY - newFwdY * 14 + (Math.random() - 0.5) * 12,
-          vx: -newFwdX * 220 + (Math.random() - 0.5) * 45,
-          vy: -newFwdY * 220 + (Math.random() - 0.5) * 45,
-          size: 3.5 + Math.random() * 2.5,
-          grow: -4,
-          alpha: 0.9,
-          life: 0.24,
-          maxLife: 0.24,
-          color: Math.random() > 0.4 ? '#38BDF8' : '#F59E0B',
-          kind: 'spark',
+          x: rearX + (Math.random() - 0.5) * 18,
+          y: rearY + (Math.random() - 0.5) * 18,
+          vx: -r.vx * 0.12 + (Math.random() - 0.5) * 28,
+          vy: -r.vy * 0.12 + (Math.random() - 0.5) * 28,
+          size: 6 + Math.random() * 6,
+          grow: 22,
+          alpha: 0.45,
+          life: 0.5,
+          maxLife: 0.5,
+          color: offRoad ? '#A8A29E' : '#E5E7EB',
+          kind: offRoad ? 'dust' : 'smoke',
         });
       }
+    } else if (allowParticles && this.env.roadCondition === 'wet' && speedMag > 190 && Math.random() < 0.45 * pMult) {
+      this.particles.push({
+        x: rearX + (Math.random() - 0.5) * 22,
+        y: rearY + (Math.random() - 0.5) * 22,
+        vx: -r.vx * 0.18 + (Math.random() - 0.5) * 35,
+        vy: -r.vy * 0.18 + (Math.random() - 0.5) * 35,
+        size: 4,
+        grow: 15,
+        alpha: 0.3,
+        life: 0.32,
+        maxLife: 0.32,
+        color: '#BAE6FD',
+        kind: 'spray',
+      });
+    }
+
+    // Nitro exhaust embers & slipstream motion particles
+    if (allowParticles && r.nitroActive && Math.random() < 0.85 * pMult) {
+      this.particles.push({
+        x: rearX - newFwdX * 14 + (Math.random() - 0.5) * 12,
+        y: rearY - newFwdY * 14 + (Math.random() - 0.5) * 12,
+        vx: -newFwdX * 220 + (Math.random() - 0.5) * 45,
+        vy: -newFwdY * 220 + (Math.random() - 0.5) * 45,
+        size: 3.5 + Math.random() * 2.5,
+        grow: -4,
+        alpha: 0.9,
+        life: 0.24,
+        maxLife: 0.24,
+        color: Math.random() > 0.4 ? '#38BDF8' : '#F59E0B',
+        kind: 'spark',
+      });
     }
   }
 
@@ -1687,43 +1817,50 @@ export class RaceEngine {
       t.x += t.vx * dt;
       t.y += t.vy * dt;
 
-      const c = findClosestSample(t.x, t.y, samples, t.sampleIdx);
+      const c = findClosestSample(t.x, t.y, samples, t.sampleIdx, 12);
       t.sampleIdx = c.index;
 
-      // Near-miss detection for player
+      // Near-miss detection for player (squared-distance early-out)
       if (t.nearMissedCooldown <= 0 && !player.finished) {
-        const dist = Math.hypot(player.x - t.x, player.y - t.y);
-        const playerSpd = Math.hypot(player.vx, player.vy);
-        if (dist > 44 && dist < 82 && playerSpd > 240) {
-          t.nearMissedCooldown = 3.0;
-          this.nearMisses += 1;
-          player.nitro = Math.min(player.maxNitro, player.nitro + 12);
-          this.popups.push({
-            x: player.x,
-            y: player.y - 40,
-            text: 'NEAR MISS +NITRO',
-            color: '#F59E0B',
-            life: 1.0,
-            maxLife: 1.0,
-          });
+        const dx = player.x - t.x;
+        const dy = player.y - t.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq > 1936 && distSq < 6724) { // 44^2 .. 82^2
+          const playerSpdSq = player.vx * player.vx + player.vy * player.vy;
+          if (playerSpdSq > 57600) { // 240^2
+            t.nearMissedCooldown = 3.0;
+            this.nearMisses += 1;
+            player.nitro = Math.min(player.maxNitro, player.nitro + 12);
+            this.popups.push({
+              x: player.x,
+              y: player.y - 40,
+              text: 'NEAR MISS +NITRO',
+              color: '#F59E0B',
+              life: 1.0,
+              maxLife: 1.0,
+            });
+          }
         }
       }
     }
   }
 
   private handleCollisions(dt: number): void {
-    // Racer vs Racer
+    // Racer vs Racer (squared-distance early-out avoids sqrt for non-colliding pairs)
     const collisionsAllowed = this.config.multiplayer ? this.config.multiplayer.collisionsEnabled : true;
+    const racerMinDistSq = 44 * 44;
     for (let i = 0; collisionsAllowed && i < this.racers.length; i++) {
+      const a = this.racers[i];
+      if (a.eliminated || a.dnf) continue;
       for (let j = i + 1; j < this.racers.length; j++) {
-        const a = this.racers[i];
         const b = this.racers[j];
-        if (a.eliminated || b.eliminated || a.dnf || b.dnf) continue;
+        if (b.eliminated || b.dnf) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy);
-        const minDist = 44;
-        if (dist > 0 && dist < minDist) {
+        const distSq = dx * dx + dy * dy;
+        if (distSq > 0 && distSq < racerMinDistSq) {
+          const dist = Math.sqrt(distSq);
+          const minDist = 44;
           const nx = dx / dist;
           const ny = dy / dist;
           const overlap = minDist - dist;
@@ -1759,15 +1896,18 @@ export class RaceEngine {
       }
     }
 
-    // Racer vs Traffic
-    for (const r of this.racers) {
+    // Racer vs Traffic (squared-distance early-out)
+    for (let i = 0; i < this.racers.length; i++) {
+      const r = this.racers[i];
       if (r.eliminated) continue;
-      for (const t of this.traffic) {
+      for (let j = 0; j < this.traffic.length; j++) {
+        const t = this.traffic[j];
         const dx = r.x - t.x;
         const dy = r.y - t.y;
-        const dist = Math.hypot(dx, dy);
         const minDist = t.kind === 'truck' || t.kind === 'bus' ? 49 : 41;
-        if (dist > 0 && dist < minDist) {
+        const distSq = dx * dx + dy * dy;
+        if (distSq > 0 && distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq);
           const nx = dx / dist;
           const ny = dy / dist;
           const overlap = minDist - dist;
@@ -1803,9 +1943,11 @@ export class RaceEngine {
   }
 
   private spawnSparks(x: number, y: number, count: number): void {
-    if (this.settings.particleQuality === 'low') return;
-    const actual = this.settings.particleQuality === 'high' ? count : Math.ceil(count * 0.5);
-    for (let i = 0; i < actual; i++) {
+    if (this.gfxConfig.particleMultiplier <= 0.15 || this.particles.length >= this.gfxConfig.maxParticles) return;
+    const actual = Math.max(1, Math.round(count * this.gfxConfig.particleMultiplier));
+    const room = this.gfxConfig.maxParticles - this.particles.length;
+    const limit = Math.min(actual, room);
+    for (let i = 0; i < limit; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 90 + Math.random() * 240;
       this.particles.push({
@@ -2006,7 +2148,7 @@ export class RaceEngine {
 
   private emitHud(dt: number): void {
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum < 0.05) return;
+    if (this.hudEmitAccum < this.gfxConfig.hudUpdateIntervalSec) return;
     this.hudEmitAccum = 0;
 
     const p = this.racers[0];
@@ -2018,7 +2160,10 @@ export class RaceEngine {
     const gear = Math.min(6, Math.max(1, Math.floor(ratio * 5.8) + 1));
     const rpmNorm = speed < 15 ? 0.14 : ((ratio * 5.8) % 1) * 0.65 + 0.35;
 
-    const active = this.racers.filter((r) => !r.eliminated);
+    let activeCount = 0;
+    for (let i = 0; i < this.racers.length; i++) {
+      if (!this.racers[i].eliminated) activeCount += 1;
+    }
     const sorted = [...this.racers].sort((a, b) => {
       if (a.eliminated && !b.eliminated) return 1;
       if (!a.eliminated && b.eliminated) return -1;
@@ -2040,7 +2185,7 @@ export class RaceEngine {
       nitroActive: p.nitroActive,
       durabilityNorm: p.durability / p.maxDurability,
       position,
-      totalRacers: active.length,
+      totalRacers: activeCount,
       lap: Math.min(this.config.laps, Math.max(1, p.lap)),
       totalLaps: this.config.laps,
       elapsedSec: this.elapsedSec,
@@ -2061,7 +2206,7 @@ export class RaceEngine {
         eliminated: r.eliminated,
       })),
       trackBounds: this.track.bounds,
-      trackPath: this.track.samples.filter((_, idx) => idx % 8 === 0).map((s) => ({ x: s.x, y: s.y })),
+      trackPath: this.track.minimapPath,
       racerStandings: sorted.map((r) => ({
         name: r.name,
         isPlayer: r.isPlayer,
@@ -2090,21 +2235,327 @@ export class RaceEngine {
             allComplete: this.tutorialCompletedSteps.size >= TUTORIAL_STEPS.length - 1 && p.finished,
           }
         : undefined,
+      perf: this.lastPerfSnapshot,
     });
   }
 
+  private indexRoadSampleTiles(): void {
+    this.roadSampleTileBuckets.clear();
+    const samples = this.track.samples;
+    const n = samples.length;
+    for (let i = 0; i < n; i++) {
+      const s = samples[i];
+      const hw = s.width * 0.5 + 160;
+      const minTx = Math.floor((s.x - hw) / ROAD_TILE_WORLD_SIZE);
+      const maxTx = Math.floor((s.x + hw) / ROAD_TILE_WORLD_SIZE);
+      const minTy = Math.floor((s.y - hw) / ROAD_TILE_WORLD_SIZE);
+      const maxTy = Math.floor((s.y + hw) / ROAD_TILE_WORLD_SIZE);
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          const key = makeCellKey(tx, ty);
+          let arr = this.roadSampleTileBuckets.get(key);
+          if (!arr) {
+            arr = [];
+            this.roadSampleTileBuckets.set(key, arr);
+          }
+          arr.push(i);
+        }
+      }
+    }
+  }
+
+  private buildGlowSprites(): void {
+    if (typeof document === 'undefined') return;
+    // Tunnel light sprite
+    const tl = document.createElement('canvas');
+    tl.width = 176;
+    tl.height = 176;
+    const tCtx = tl.getContext('2d');
+    if (tCtx) {
+      const grad = tCtx.createRadialGradient(88, 88, 4, 88, 88, 88);
+      grad.addColorStop(0, 'rgba(251, 191, 36, 0.25)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      tCtx.fillStyle = grad;
+      tCtx.fillRect(0, 0, 176, 176);
+      this.tunnelLightSprite = tl;
+    }
+
+    // Traffic headlight cone sprite
+    const hl = document.createElement('canvas');
+    hl.width = 132;
+    hl.height = 76;
+    const hCtx = hl.getContext('2d');
+    if (hCtx) {
+      const grad = hCtx.createLinearGradient(0, 38, 122, 38);
+      grad.addColorStop(0, 'rgba(254, 243, 199, 0.24)');
+      grad.addColorStop(1, 'rgba(254, 243, 199, 0)');
+      hCtx.fillStyle = grad;
+      hCtx.beginPath();
+      hCtx.moveTo(0, 30);
+      hCtx.lineTo(122, 4);
+      hCtx.lineTo(122, 72);
+      hCtx.lineTo(0, 46);
+      hCtx.closePath();
+      hCtx.fill();
+      this.trafficHeadlightSprite = hl;
+    }
+  }
+
+  private getStreetLightSprite(color: string): HTMLCanvasElement | null {
+    const existing = this.streetLightSprites.get(color);
+    if (existing) return existing;
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 144;
+    c.height = 144;
+    const sCtx = c.getContext('2d');
+    if (sCtx) {
+      const grad = sCtx.createRadialGradient(72, 72, 2, 72, 72, 72);
+      grad.addColorStop(0, 'rgba(254, 243, 199, 0.32)');
+      grad.addColorStop(0.4, `${color}33`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      sCtx.fillStyle = grad;
+      sCtx.fillRect(0, 0, 144, 144);
+    }
+    this.streetLightSprites.set(color, c);
+    return c;
+  }
+
+  private getOrBakeRoadTile(tx: number, ty: number): CachedRoadTile | null {
+    const key = makeCellKey(tx, ty);
+    const existing = this.roadTiles.get(key);
+    if (existing) {
+      existing.lastUsedFrame = this.frameCounter;
+      return existing;
+    }
+    const indices = this.roadSampleTileBuckets.get(key);
+    if (!indices || indices.length === 0) return null;
+
+    const tileRes = this.gfxConfig.roadTileResolution;
+    const worldSpan = ROAD_TILE_WORLD_SIZE + ROAD_TILE_PAD * 2;
+    const scale = tileRes / worldSpan;
+    const canvas = document.createElement('canvas');
+    canvas.width = tileRes;
+    canvas.height = tileRes;
+    const tCtx = canvas.getContext('2d');
+    if (!tCtx) return null;
+
+    const originX = tx * ROAD_TILE_WORLD_SIZE - ROAD_TILE_PAD;
+    const originY = ty * ROAD_TILE_WORLD_SIZE - ROAD_TILE_PAD;
+
+    tCtx.save();
+    tCtx.scale(scale, scale);
+    tCtx.translate(-originX, -originY);
+
+    // Clip to slightly padded tile so strokes align seamlessly across neighbors
+    const samples = this.track.samples;
+    const n = samples.length;
+    const drawIndices = new Set<number>();
+    for (let k = 0; k < indices.length; k++) {
+      const idx = indices[k];
+      drawIndices.add(idx);
+      drawIndices.add((idx + 1) % n);
+      drawIndices.add((idx - 1 + n) % n);
+    }
+    const ordered = Array.from(drawIndices).sort((a, b) => a - b);
+
+    const drawLocalQuad = (s1Idx: number, extraWidth: number, color: string) => {
+      const s1 = samples[s1Idx];
+      const s2 = samples[(s1Idx + 1) % n];
+      const hw1 = s1.width * 0.5 + extraWidth;
+      const hw2 = s2.width * 0.5 + extraWidth;
+      tCtx.fillStyle = color;
+      tCtx.beginPath();
+      tCtx.moveTo(s1.x + s1.nx * hw1, s1.y + s1.ny * hw1);
+      tCtx.lineTo(s2.x + s2.nx * hw2, s2.y + s2.ny * hw2);
+      tCtx.lineTo(s2.x - s2.nx * hw2, s2.y - s2.ny * hw2);
+      tCtx.lineTo(s1.x - s1.nx * hw1, s1.y - s1.ny * hw1);
+      tCtx.closePath();
+      tCtx.fill();
+    };
+
+    // Bridge backdrop
+    for (let k = 0; k < ordered.length; k++) {
+      const i = ordered[k];
+      const s = samples[i];
+      if (s.sectionType !== 'bridge') continue;
+      const next = samples[(i + 1) % n];
+      tCtx.strokeStyle = this.env.id === 'mountain' ? '#1C1917' : '#082F49';
+      tCtx.lineWidth = s.width + 260;
+      tCtx.lineCap = 'butt';
+      tCtx.beginPath();
+      tCtx.moveTo(s.x, s.y);
+      tCtx.lineTo(next.x, next.y);
+      tCtx.stroke();
+    }
+
+    // Shoulders
+    for (let k = 0; k < ordered.length; k++) drawLocalQuad(ordered[k], 24.5, this.env.shoulderColor);
+    // Secondary curbs
+    for (let k = 0; k < ordered.length; k++) drawLocalQuad(ordered[k], 9.5, this.env.curbSecondary);
+    // Alternating primary curbs
+    for (let k = 0; k < ordered.length; k++) {
+      const i = ordered[k];
+      if (i % 4 < 2) drawLocalQuad(i, 9.5, this.env.curbPrimary);
+    }
+    // Main asphalt
+    for (let k = 0; k < ordered.length; k++) drawLocalQuad(ordered[k], 0.5, this.env.asphaltColor);
+
+    // Wet sheen
+    if (this.env.roadCondition === 'wet') {
+      const wetExtra = -this.track.roadWidth * 0.16;
+      for (let k = 0; k < ordered.length; k++) drawLocalQuad(ordered[k], wetExtra, 'rgba(148, 163, 184, 0.08)');
+    }
+
+    // Bridge rails & tunnel walls
+    tCtx.lineCap = 'butt';
+    for (let k = 0; k < ordered.length; k++) {
+      const i = ordered[k];
+      const s = samples[i];
+      const next = samples[(i + 1) % n];
+      if (s.sectionType === 'bridge') {
+        const hw1 = s.width * 0.5 + 4;
+        const hw2 = next.width * 0.5 + 4;
+        tCtx.strokeStyle = '#94A3B8';
+        tCtx.lineWidth = 4;
+        tCtx.beginPath();
+        tCtx.moveTo(s.x + s.nx * hw1, s.y + s.ny * hw1);
+        tCtx.lineTo(next.x + next.nx * hw2, next.y + next.ny * hw2);
+        tCtx.moveTo(s.x - s.nx * hw1, s.y - s.ny * hw1);
+        tCtx.lineTo(next.x - next.nx * hw2, next.y - next.ny * hw2);
+        tCtx.stroke();
+        if (i % 6 === 0) {
+          tCtx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+          tCtx.lineWidth = 2;
+          tCtx.beginPath();
+          tCtx.moveTo(s.x - s.nx * (s.width * 0.5), s.y - s.ny * (s.width * 0.5));
+          tCtx.lineTo(s.x + s.nx * (s.width * 0.5), s.y + s.ny * (s.width * 0.5));
+          tCtx.stroke();
+        }
+      } else if (s.sectionType === 'tunnel') {
+        const hw1 = s.width * 0.5 + 14;
+        const hw2 = next.width * 0.5 + 14;
+        tCtx.strokeStyle = '#0F172A';
+        tCtx.lineWidth = 14;
+        tCtx.beginPath();
+        tCtx.moveTo(s.x + s.nx * hw1, s.y + s.ny * hw1);
+        tCtx.lineTo(next.x + next.nx * hw2, next.y + next.ny * hw2);
+        tCtx.moveTo(s.x - s.nx * hw1, s.y - s.ny * hw1);
+        tCtx.lineTo(next.x - next.nx * hw2, next.y - next.ny * hw2);
+        tCtx.stroke();
+      }
+    }
+
+    // Solid road edge lines
+    tCtx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    tCtx.lineWidth = 2.5;
+    tCtx.beginPath();
+    for (let k = 0; k < ordered.length; k++) {
+      const i = ordered[k];
+      const s = samples[i];
+      const next = samples[(i + 1) % n];
+      const o1 = s.width * 0.5 - 7;
+      const o2 = next.width * 0.5 - 7;
+      tCtx.moveTo(s.x + s.nx * o1, s.y + s.ny * o1);
+      tCtx.lineTo(next.x + next.nx * o2, next.y + next.ny * o2);
+      tCtx.moveTo(s.x - s.nx * o1, s.y - s.ny * o1);
+      tCtx.lineTo(next.x - next.nx * o2, next.y - next.ny * o2);
+    }
+    tCtx.stroke();
+
+    // Dashed center divider (index-based pattern aligns cleanly across tile seams!)
+    tCtx.strokeStyle = this.env.asphaltStripeColor;
+    tCtx.globalAlpha = 0.55;
+    tCtx.lineWidth = this.env.lanes >= 4 ? 3.5 : 2.5;
+    tCtx.beginPath();
+    for (let k = 0; k < ordered.length; k++) {
+      const i = ordered[k];
+      if (i % 6 >= 3) continue;
+      const s = samples[i];
+      const next = samples[(i + 1) % n];
+      tCtx.moveTo(s.x, s.y);
+      tCtx.lineTo(next.x, next.y);
+    }
+    tCtx.stroke();
+    tCtx.globalAlpha = 1;
+
+    // 4-lane dividers
+    if (this.env.lanes >= 4) {
+      tCtx.strokeStyle = 'rgba(255,255,255,0.28)';
+      tCtx.lineWidth = 2;
+      tCtx.beginPath();
+      for (let k = 0; k < ordered.length; k++) {
+        const i = ordered[k];
+        if (i % 6 >= 2) continue;
+        const s = samples[i];
+        const next = samples[(i + 1) % n];
+        const o1 = s.width * 0.25;
+        const o2 = next.width * 0.25;
+        tCtx.moveTo(s.x + s.nx * o1, s.y + s.ny * o1);
+        tCtx.lineTo(next.x + next.nx * o2, next.y + next.ny * o2);
+        tCtx.moveTo(s.x - s.nx * o1, s.y - s.ny * o1);
+        tCtx.lineTo(next.x - next.nx * o2, next.y - next.ny * o2);
+      }
+      tCtx.stroke();
+    }
+
+    // Start / Finish checkered grid when sample 0 is inside tile
+    if (drawIndices.has(0)) {
+      const s0 = samples[0];
+      const s0w = s0.width;
+      tCtx.save();
+      tCtx.translate(s0.x, s0.y);
+      tCtx.rotate(Math.atan2(s0.ty, s0.tx));
+      const rows = Math.floor(s0w / 14);
+      const cellH = s0w / rows;
+      for (let c = 0; c < 2; c++) {
+        for (let r = 0; r < rows; r++) {
+          tCtx.fillStyle = (c + r) % 2 === 0 ? '#F9FAFB' : '#111827';
+          tCtx.fillRect(-10 + c * 10, -s0w * 0.5 + r * cellH, 10, cellH);
+        }
+      }
+      tCtx.restore();
+    }
+
+    tCtx.restore();
+
+    const tile: CachedRoadTile = { key, tx, ty, canvas, lastUsedFrame: this.frameCounter };
+    this.roadTiles.set(key, tile);
+
+    // LRU eviction to keep GPU memory tight on mobile devices
+    if (this.roadTiles.size > this.gfxConfig.roadTileCacheLimit) {
+      let oldestKey: number | null = null;
+      let oldestFrame = Infinity;
+      for (const [k, v] of this.roadTiles.entries()) {
+        if (v.lastUsedFrame < oldestFrame) {
+          oldestFrame = v.lastUsedFrame;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey !== null) this.roadTiles.delete(oldestKey);
+    }
+
+    return tile;
+  }
+
   private render(): void {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.frameCounter += 1;
+    const rawDpr = window.devicePixelRatio || 1;
+    const targetDpr = Math.min(this.gfxConfig.maxDpr, rawDpr) * this.perfMonitor.dynamicScale;
+    const dpr = Math.max(0.6, Math.round(targetDpr * 20) / 20);
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
-    if (this.canvas.width !== Math.floor(w * dpr) || this.canvas.height !== Math.floor(h * dpr)) {
-      this.canvas.width = Math.floor(w * dpr);
-      this.canvas.height = Math.floor(h * dpr);
+    if (w <= 0 || h <= 0) return;
+
+    const pixelW = Math.floor(w * dpr);
+    const pixelH = Math.floor(h * dpr);
+    if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
+      this.canvas.width = pixelW;
+      this.canvas.height = pixelH;
     }
 
     const ctx = this.ctx;
-    ctx.save();
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // 1. Ground Base Fill
     ctx.fillStyle = this.env.groundColor;
@@ -2119,19 +2570,22 @@ export class RaceEngine {
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camX, -this.camY);
 
-    // 2. Environment-specific background textures (Ocean waves on Coastal, City grid blocks on Downtown/Nightlife)
+    // 2. Environment-specific background textures
     this.renderEnvironmentGround(ctx, w, h);
 
-    // 3. Road Shoulders, Curbs, Asphalt, Lane Markings, Start/Finish Line
-    this.renderRoad(ctx);
+    // 3. Cached Offscreen Road Tiles (1–4 drawImage blits instead of 250+ polygon draws/frame!)
+    this.renderRoadCached(ctx, w, h);
 
-    // 4. Persistent Tire Skidmarks
-    for (const sk of this.skids) {
-      ctx.strokeStyle = `rgba(12, 12, 14, ${sk.alpha})`;
-      ctx.lineWidth = sk.width;
+    // 4. Batched Tire Skidmarks (1 draw call instead of 500+!)
+    if (this.skids.length > 0) {
+      ctx.strokeStyle = 'rgba(12, 12, 14, 0.36)';
+      ctx.lineWidth = 4.5;
       ctx.beginPath();
-      ctx.moveTo(sk.x1, sk.y1);
-      ctx.lineTo(sk.x2, sk.y2);
+      for (let i = 0; i < this.skids.length; i++) {
+        const sk = this.skids[i];
+        ctx.moveTo(sk.x1, sk.y1);
+        ctx.lineTo(sk.x2, sk.y2);
+      }
       ctx.stroke();
     }
 
@@ -2188,7 +2642,11 @@ export class RaceEngine {
             : r.isPlayer
               ? 'rgba(245, 158, 11, 0.92)'
               : 'rgba(11, 13, 17, 0.82)';
-        const tw = ctx.measureText(label).width + 14;
+        let tw = this.cachedLabelWidths.get(label);
+        if (tw === undefined) {
+          tw = ctx.measureText(label).width + 14;
+          this.cachedLabelWidths.set(label, tw);
+        }
         ctx.beginPath();
         ctx.roundRect(r.x - tw * 0.5, r.y - 52, tw, 18, 4);
         ctx.fill();
@@ -2198,44 +2656,75 @@ export class RaceEngine {
       }
     }
 
-    // 7. Particles (smoke, spray, dust, sparks)
-    for (const p of this.particles) {
-      ctx.save();
-      ctx.globalAlpha = p.alpha;
-      ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+    // 7. Particles (no per-particle save/restore)
+    if (this.particles.length > 0) {
+      for (let i = 0; i < this.particles.length; i++) {
+        const p = this.particles[i];
+        ctx.globalAlpha = p.alpha;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     }
 
     // 8. Roadside Buildings, Trees, Streetlights, Pedestrians, Elevated Trains (culled to camera viewport!)
-    this.renderPedestrians(ctx, w, h, nowSec);
+    if (this.gfxConfig.drawPedestrians) {
+      this.renderPedestrians(ctx, w, h, nowSec);
+    }
     this.renderScenery(ctx, w, h, nowSec);
-    this.renderElevatedTrains(ctx, w, h, nowSec);
+    if (this.gfxConfig.drawElevatedTrains) {
+      this.renderElevatedTrains(ctx, w, h, nowSec);
+    }
 
     // 9. World-space Score Popups
-    for (const pop of this.popups) {
-      ctx.save();
-      ctx.globalAlpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
+    if (this.popups.length > 0) {
       ctx.font = '700 15px "Barlow Condensed", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#0B0D11';
-      ctx.fillText(pop.text, pop.x + 1, pop.y + 1);
-      ctx.fillStyle = pop.color;
-      ctx.fillText(pop.text, pop.x, pop.y);
-      ctx.restore();
+      for (let i = 0; i < this.popups.length; i++) {
+        const pop = this.popups[i];
+        ctx.globalAlpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
+        ctx.fillStyle = '#0B0D11';
+        ctx.fillText(pop.text, pop.x + 1, pop.y + 1);
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, pop.x, pop.y);
+      }
+      ctx.globalAlpha = 1;
     }
 
     ctx.restore(); // end camera transform
 
     // 10. Atmospheric Night/Fog Vignette & Speed Motion Lines
     this.renderScreenOverlays(ctx, w, h);
+  }
 
-    ctx.restore();
+  private renderRoadCached(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const viewHalfW = (w * 0.55) / this.camZoom;
+    const viewHalfH = (h * 0.55) / this.camZoom;
+    const minTx = Math.floor((this.camX - viewHalfW) / ROAD_TILE_WORLD_SIZE);
+    const maxTx = Math.floor((this.camX + viewHalfW) / ROAD_TILE_WORLD_SIZE);
+    const minTy = Math.floor((this.camY - viewHalfH) / ROAD_TILE_WORLD_SIZE);
+    const maxTy = Math.floor((this.camY + viewHalfH) / ROAD_TILE_WORLD_SIZE);
+    const worldSpan = ROAD_TILE_WORLD_SIZE + ROAD_TILE_PAD * 2;
+
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        const tile = this.getOrBakeRoadTile(tx, ty);
+        if (!tile) continue;
+        ctx.drawImage(
+          tile.canvas,
+          tx * ROAD_TILE_WORLD_SIZE - ROAD_TILE_PAD,
+          ty * ROAD_TILE_WORLD_SIZE - ROAD_TILE_PAD,
+          worldSpan,
+          worldSpan
+        );
+      }
+    }
   }
 
   private renderEnvironmentGround(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    if (!this.gfxConfig.drawEnvironmentWaves) return;
     const viewHalfW = (w * 0.55) / this.camZoom;
     const viewHalfH = (h * 0.55) / this.camZoom;
     const minX = this.camX - viewHalfW;
@@ -2297,181 +2786,6 @@ export class RaceEngine {
     }
   }
 
-  private renderRoad(ctx: CanvasRenderingContext2D): void {
-    const samples = this.track.samples;
-    const n = samples.length;
-
-    // Helper to draw variable-width closed ribbon segments
-    const fillVariableRibbon = (extraWidth: number, color: string) => {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      for (let i = 0; i < n; i++) {
-        const s = samples[i];
-        const hw = s.width * 0.5 + extraWidth;
-        const x = s.x + s.nx * hw;
-        const y = s.y + s.ny * hw;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      for (let i = n - 1; i >= 0; i--) {
-        const s = samples[i];
-        const hw = s.width * 0.5 + extraWidth;
-        ctx.lineTo(s.x - s.nx * hw, s.y - s.ny * hw);
-      }
-      ctx.closePath();
-      ctx.fill();
-    };
-
-    // Bridge under-water / canyon backdrop on bridge sections
-    for (let i = 0; i < n; i += 2) {
-      const s = samples[i];
-      if (s.sectionType !== 'bridge') continue;
-      const next = samples[(i + 2) % n];
-      ctx.save();
-      ctx.strokeStyle = this.env.id === 'mountain' ? '#1C1917' : '#082F49';
-      ctx.lineWidth = s.width + 260;
-      ctx.lineCap = 'butt';
-      ctx.beginPath();
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(next.x, next.y);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Outer shoulder / barrier apron
-    fillVariableRibbon(24, this.env.shoulderColor);
-
-    // Alternating rumble curbs
-    fillVariableRibbon(9, this.env.curbSecondary);
-    for (let i = 0; i < n; i++) {
-      if (i % 4 < 2) {
-        const s1 = samples[i];
-        const s2 = samples[(i + 1) % n];
-        const hw1 = s1.width * 0.5 + 9;
-        const hw2 = s2.width * 0.5 + 9;
-        ctx.fillStyle = this.env.curbPrimary;
-        ctx.beginPath();
-        ctx.moveTo(s1.x + s1.nx * hw1, s1.y + s1.ny * hw1);
-        ctx.lineTo(s2.x + s2.nx * hw2, s2.y + s2.ny * hw2);
-        ctx.lineTo(s2.x - s2.nx * hw2, s2.y - s2.ny * hw2);
-        ctx.lineTo(s1.x - s1.nx * hw1, s1.y - s1.ny * hw1);
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-
-    // Main asphalt surface
-    fillVariableRibbon(0, this.env.asphaltColor);
-
-    // Section-specific deck overlays (Bridge steel rails & Tunnel walls)
-    for (let i = 0; i < n; i++) {
-      const s = samples[i];
-      const next = samples[(i + 1) % n];
-      if (s.sectionType === 'bridge') {
-        const hw = s.width * 0.5 + 4;
-        ctx.strokeStyle = '#94A3B8';
-        ctx.lineWidth = 4;
-        for (const side of [-1, 1]) {
-          ctx.beginPath();
-          ctx.moveTo(s.x + s.nx * hw * side, s.y + s.ny * hw * side);
-          ctx.lineTo(next.x + next.nx * (next.width * 0.5 + 4) * side, next.y + next.ny * (next.width * 0.5 + 4) * side);
-          ctx.stroke();
-        }
-        if (i % 6 === 0) {
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(s.x - s.nx * (s.width * 0.5), s.y - s.ny * (s.width * 0.5));
-          ctx.lineTo(s.x + s.nx * (s.width * 0.5), s.y + s.ny * (s.width * 0.5));
-          ctx.stroke();
-        }
-      } else if (s.sectionType === 'tunnel') {
-        const hw = s.width * 0.5 + 14;
-        ctx.strokeStyle = '#0F172A';
-        ctx.lineWidth = 14;
-        for (const side of [-1, 1]) {
-          ctx.beginPath();
-          ctx.moveTo(s.x + s.nx * hw * side, s.y + s.ny * hw * side);
-          ctx.lineTo(next.x + next.nx * (next.width * 0.5 + 14) * side, next.y + next.ny * (next.width * 0.5 + 14) * side);
-          ctx.stroke();
-        }
-      }
-    }
-
-    // Wet sheen on coastal & nightlife tracks
-    if (this.env.roadCondition === 'wet') {
-      fillVariableRibbon(-this.track.roadWidth * 0.16, 'rgba(148, 163, 184, 0.08)');
-    }
-
-    // Road edge solid lines
-    for (const side of [-1, 1]) {
-      ctx.beginPath();
-      for (let i = 0; i < n; i++) {
-        const s = samples[i];
-        const off = s.width * 0.5 - 7;
-        const px = s.x + s.nx * off * side;
-        const py = s.y + s.ny * off * side;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-    }
-
-    // Center dashed lane dividers
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(samples[0].x, samples[0].y);
-    for (let i = 1; i < n; i++) ctx.lineTo(samples[i].x, samples[i].y);
-    ctx.closePath();
-    ctx.strokeStyle = this.env.asphaltStripeColor;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = this.env.lanes >= 4 ? 3.5 : 2.5;
-    ctx.setLineDash([34, 34]);
-    ctx.stroke();
-    ctx.restore();
-
-    if (this.env.lanes >= 4) {
-      for (const side of [-1, 1]) {
-        ctx.save();
-        ctx.beginPath();
-        for (let i = 0; i < n; i++) {
-          const s = samples[i];
-          const off = s.width * 0.25;
-          const px = s.x + s.nx * off * side;
-          const py = s.y + s.ny * off * side;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-        ctx.lineWidth = 2;
-        ctx.setLineDash([22, 34]);
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    // Start / Finish Checkered Line at sample 0
-    const s0 = samples[0];
-    const s0w = s0.width;
-    ctx.save();
-    ctx.translate(s0.x, s0.y);
-    ctx.rotate(Math.atan2(s0.ty, s0.tx));
-    const cols = 2;
-    const rows = Math.floor(s0w / 14);
-    const cellH = s0w / rows;
-    for (let c = 0; c < cols; c++) {
-      for (let r = 0; r < rows; r++) {
-        ctx.fillStyle = (c + r) % 2 === 0 ? '#F9FAFB' : '#111827';
-        ctx.fillRect(-10 + c * 10, -s0w * 0.5 + r * cellH, 10, cellH);
-      }
-    }
-    ctx.restore();
-  }
-
   private renderTrafficCar(ctx: CanvasRenderingContext2D, t: TrafficEntity): void {
     ctx.save();
     ctx.translate(t.x, t.y);
@@ -2480,19 +2794,9 @@ export class RaceEngine {
     const hl = t.length * 0.5;
     const hw = t.width * 0.5;
 
-    // Headlight beam if night
-    if (this.env.isNight) {
-      const grad = ctx.createLinearGradient(hl, 0, hl + 120, 0);
-      grad.addColorStop(0, 'rgba(254, 243, 199, 0.22)');
-      grad.addColorStop(1, 'rgba(254, 243, 199, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(hl, -hw * 0.6);
-      ctx.lineTo(hl + 120, -34);
-      ctx.lineTo(hl + 120, 34);
-      ctx.lineTo(hl, hw * 0.6);
-      ctx.closePath();
-      ctx.fill();
+    // Headlight beam if night (cached sprite blit instead of per-frame gradient!)
+    if (this.env.isNight && this.gfxConfig.drawTrafficHeadlights && this.trafficHeadlightSprite) {
+      ctx.drawImage(this.trafficHeadlightSprite, hl - 2, -38, 132, 76);
     }
 
     // Shadow
@@ -2655,13 +2959,24 @@ export class RaceEngine {
   }
 
   private renderScenery(ctx: CanvasRenderingContext2D, w: number, h: number, nowSec: number): void {
-    const viewMargin = 280;
+    const viewMargin = this.gfxConfig.sceneryMargin;
     const halfW = (w * 0.5) / this.camZoom + viewMargin;
     const halfH = (h * 0.5) / this.camZoom + viewMargin;
+    const minCx = Math.floor((this.camX - halfW) / PROP_CELL_SIZE);
+    const maxCx = Math.floor((this.camX + halfW) / PROP_CELL_SIZE);
+    const minCy = Math.floor((this.camY - halfH) / PROP_CELL_SIZE);
+    const maxCy = Math.floor((this.camY + halfH) / PROP_CELL_SIZE);
 
-    for (const p of this.track.props) {
-      if (Math.abs(p.x - this.camX) > halfW || Math.abs(p.y - this.camY) > halfH) continue;
-      this.drawProp(ctx, p, nowSec);
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const bucket = this.track.propGrid.get(makeCellKey(cx, cy));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const p = bucket[i];
+          if (Math.abs(p.x - this.camX) > halfW || Math.abs(p.y - this.camY) > halfH) continue;
+          this.drawProp(ctx, p, nowSec);
+        }
+      }
     }
   }
 
@@ -2747,13 +3062,16 @@ export class RaceEngine {
     } else if (p.kind === 'neon_sign') {
       ctx.fillStyle = p.color;
       ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
-      ctx.save();
-      ctx.shadowColor = p.accent;
-      ctx.shadowBlur = 18;
+      if (this.gfxConfig.drawGlowSprites) {
+        ctx.strokeStyle = p.accent;
+        ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 9;
+        ctx.strokeRect(-p.w * 0.42, -p.h * 0.42, p.w * 0.84, p.h * 0.84);
+        ctx.globalAlpha = 1;
+      }
       ctx.strokeStyle = p.accent;
       ctx.lineWidth = 3;
       ctx.strokeRect(-p.w * 0.42, -p.h * 0.42, p.w * 0.84, p.h * 0.84);
-      ctx.restore();
     } else if (p.kind === 'traffic_light') {
       const cycle = (nowSec + p.seed) % 9;
       const sigColor = cycle < 4.5 ? '#22C55E' : cycle < 6 ? '#F59E0B' : '#EF4444';
@@ -2870,14 +3188,10 @@ export class RaceEngine {
         ctx.stroke();
       }
     } else if (p.kind === 'streetlight') {
-      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, 72);
-      grad.addColorStop(0, 'rgba(254, 243, 199, 0.32)');
-      grad.addColorStop(0.4, `${p.color}33`);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(0, 0, 72, 0, Math.PI * 2);
-      ctx.fill();
+      if (this.gfxConfig.drawGlowSprites) {
+        const sprite = this.getStreetLightSprite(p.color);
+        if (sprite) ctx.drawImage(sprite, -72, -72);
+      }
       ctx.fillStyle = '#FEF3C7';
       ctx.beginPath();
       ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
@@ -2885,13 +3199,9 @@ export class RaceEngine {
     } else if (p.kind === 'tunnel_light') {
       ctx.fillStyle = 'rgba(20, 22, 28, 0.75)';
       ctx.fillRect(-5, -p.w * 0.5, 10, p.w);
-      const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 88);
-      grad.addColorStop(0, 'rgba(251, 191, 36, 0.25)');
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(0, 0, 88, 0, Math.PI * 2);
-      ctx.fill();
+      if (this.gfxConfig.drawGlowSprites && this.tunnelLightSprite) {
+        ctx.drawImage(this.tunnelLightSprite, -88, -88);
+      }
       ctx.fillStyle = '#FEF3C7';
       ctx.fillRect(-3, -18, 6, 36);
     } else if (p.kind === 'gantry') {
@@ -2907,70 +3217,86 @@ export class RaceEngine {
     ctx.restore();
   }
 
+  private ensureScreenGradients(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const key = `${this.env.id}`;
+    if (this.cachedScreenW === w && this.cachedScreenH === h && this.cachedBgPatternColor === key) {
+      return;
+    }
+    this.cachedScreenW = w;
+    this.cachedScreenH = h;
+    this.cachedBgPatternColor = key;
+
+    const heat = ctx.createLinearGradient(0, 0, w, h);
+    heat.addColorStop(0, 'rgba(245, 158, 11, 0.08)');
+    heat.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    this.cachedHeatGrad = heat;
+
+    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, `rgba(4, 6, 10, ${1 - this.env.ambientLight})`);
+    this.cachedNightVig = vig;
+
+    const nitroVig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.34, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+    nitroVig.addColorStop(0, 'rgba(56, 189, 248, 0)');
+    nitroVig.addColorStop(1, 'rgba(14, 165, 233, 0.22)');
+    this.cachedNitroVig = nitroVig;
+  }
+
   private renderScreenOverlays(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    // Weather overlays: Tokyo rain streaks & mist atmosphere
+    this.ensureScreenGradients(ctx, w, h);
+
+    // Weather overlays: Tokyo rain streaks & heat atmosphere
     if (this.env.weather === 'rain') {
       const t = performance.now() * 0.04;
-      ctx.save();
+      const streakCount = this.gfxConfig.rainStreaks;
       ctx.strokeStyle = 'rgba(186, 230, 253, 0.16)';
       ctx.lineWidth = 1.2;
-      for (let i = 0; i < 42; i++) {
+      ctx.beginPath();
+      for (let i = 0; i < streakCount; i++) {
         const rx = ((i * 197 + t * 14) % (w + 120)) - 60;
         const ry = ((i * 313 + t * 26) % (h + 120)) - 60;
-        ctx.beginPath();
         ctx.moveTo(rx, ry);
         ctx.lineTo(rx - 14, ry + 32);
-        ctx.stroke();
       }
-      ctx.restore();
-    } else if (this.env.weather === 'heat') {
-      const warm = ctx.createLinearGradient(0, 0, w, h);
-      warm.addColorStop(0, 'rgba(245, 158, 11, 0.08)');
-      warm.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = warm;
+      ctx.stroke();
+    } else if (this.env.weather === 'heat' && this.cachedHeatGrad) {
+      ctx.fillStyle = this.cachedHeatGrad;
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Atmospheric dark edge vignette on night tracks
-    if (this.env.isNight) {
-      const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.28, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
-      vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      vig.addColorStop(1, `rgba(4, 6, 10, ${1 - this.env.ambientLight})`);
-      ctx.fillStyle = vig;
+    // Atmospheric dark edge vignette on night tracks (cached gradient!)
+    if (this.env.isNight && this.cachedNightVig) {
+      ctx.fillStyle = this.cachedNightVig;
       ctx.fillRect(0, 0, w, h);
     }
 
     // High-speed & Nitro radial speed lines + edge boost vignette
     const player = this.racers[0];
-    const speed = Math.hypot(player.vx, player.vy);
-    if (player.nitroActive) {
-      const nitroVig = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.34, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
-      nitroVig.addColorStop(0, 'rgba(56, 189, 248, 0)');
-      nitroVig.addColorStop(1, 'rgba(14, 165, 233, 0.22)');
-      ctx.fillStyle = nitroVig;
+    const speedSq = player.vx * player.vx + player.vy * player.vy;
+    if (player.nitroActive && this.cachedNitroVig) {
+      ctx.fillStyle = this.cachedNitroVig;
       ctx.fillRect(0, 0, w, h);
     }
 
-    if (this.settings.showSpeedLines && (player.nitroActive || speed > 440)) {
+    if (this.settings.showSpeedLines && (player.nitroActive || speedSq > 193600)) {
+      const speed = Math.sqrt(speedSq);
       const intensity = player.nitroActive ? 0.52 : Math.min(0.28, (speed - 440) / 380);
-      ctx.save();
       ctx.strokeStyle = player.nitroActive ? `rgba(56, 189, 248, ${intensity})` : `rgba(255, 255, 255, ${intensity})`;
       ctx.lineWidth = player.nitroActive ? 2.1 : 1.6;
       const cx = w * 0.5;
       const cy = h * 0.5;
       const rInner = Math.min(w, h) * (player.nitroActive ? 0.29 : 0.35);
       const rOuter = Math.max(w, h) * 0.74;
-      const count = player.nitroActive ? 34 : 22;
+      const count = player.nitroActive ? this.gfxConfig.speedLinesMax : Math.ceil(this.gfxConfig.speedLinesMax * 0.65);
       const phase = performance.now() * 0.02;
+      ctx.beginPath();
       for (let i = 0; i < count; i++) {
         const ang = (i / count) * Math.PI * 2 + (phase % 0.25);
         const startR = rInner + ((i * 37) % 45);
-        ctx.beginPath();
         ctx.moveTo(cx + Math.cos(ang) * startR, cy + Math.sin(ang) * startR);
         ctx.lineTo(cx + Math.cos(ang) * rOuter, cy + Math.sin(ang) * rOuter);
-        ctx.stroke();
       }
-      ctx.restore();
+      ctx.stroke();
     }
   }
 

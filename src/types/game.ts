@@ -251,6 +251,8 @@ export type GameAudioSection =
   | 'race'
   | 'victory';
 
+export type GraphicsQuality = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+
 export interface GameSettings {
   masterVolume: number;
   sfxVolume: number;
@@ -261,6 +263,9 @@ export interface GameSettings {
   musicRepeat: MusicRepeatMode;
   touchControls: 'auto' | 'always' | 'off';
   particleQuality: 'high' | 'medium' | 'low';
+  graphicsQuality?: GraphicsQuality;
+  targetFps?: 0 | 30 | 60 | 120;
+  showFpsCounter?: boolean;
   showSpeedLines: boolean;
   cameraShake: boolean;
   minimapVisible: boolean;

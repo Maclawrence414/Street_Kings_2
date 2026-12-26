@@ -278,6 +278,7 @@ class MultiplayerClient {
     }
 
     const refreshOnline = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void fsFetchOnlineCount().then((count) => {
         if (!this.shouldStayConnected || this.transportMode !== 'firestore') return;
         this.onlineCount = Math.max(1, count);
@@ -290,7 +291,7 @@ class MultiplayerClient {
       this.fsPresenceTimer = window.setInterval(() => {
         if (!this.shouldStayConnected || this.transportMode !== 'firestore') return;
         refreshOnline();
-      }, 30000);
+      }, 60000);
     }
 
     if (!this.unsubFsRooms) {

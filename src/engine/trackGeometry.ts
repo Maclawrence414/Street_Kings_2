@@ -71,15 +71,25 @@ export interface ElevatedRailCorridor {
   phase: number;
 }
 
+export const PROP_CELL_SIZE = 512;
+
+export function makeCellKey(cx: number, cy: number): number {
+  return ((cx + 2048) << 12) | ((cy + 2048) & 0xfff);
+}
+
 export interface BuiltTrack {
   samples: TrackSample[];
   totalLength: number;
   roadWidth: number;
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
   props: SceneryProp[];
+  propGrid: Map<number, SceneryProp[]>;
+  minimapPath: { x: number; y: number }[];
   pedestrians: PedestrianProp[];
   railCorridors: ElevatedRailCorridor[];
 }
+
+const builtTrackCache = new Map<string, BuiltTrack>();
 
 function catmullRom(p0: TrackWaypoint, p1: TrackWaypoint, p2: TrackWaypoint, p3: TrackWaypoint, t: number): TrackWaypoint {
   const t2 = t * t;
@@ -116,6 +126,8 @@ function seededRandom(seed: number): () => number {
 }
 
 export function buildTrack(env: EnvironmentDefinition): BuiltTrack {
+  const cached = builtTrackCache.get(env.id);
+  if (cached) return cached;
   const pts = env.waypoints;
   const n = pts.length;
   const subdivisions = 64;
@@ -189,7 +201,26 @@ export function buildTrack(env: EnvironmentDefinition): BuiltTrack {
 
   const { props, pedestrians, railCorridors } = generateCityActivity(env, samples);
 
-  return {
+  const propGrid = new Map<number, SceneryProp[]>();
+  for (let i = 0; i < props.length; i++) {
+    const p = props[i];
+    const cx = Math.floor(p.x / PROP_CELL_SIZE);
+    const cy = Math.floor(p.y / PROP_CELL_SIZE);
+    const key = makeCellKey(cx, cy);
+    let bucket = propGrid.get(key);
+    if (!bucket) {
+      bucket = [];
+      propGrid.set(key, bucket);
+    }
+    bucket.push(p);
+  }
+
+  const minimapPath: { x: number; y: number }[] = [];
+  for (let i = 0; i < samples.length; i += 8) {
+    minimapPath.push({ x: samples[i].x, y: samples[i].y });
+  }
+
+  const built: BuiltTrack = {
     samples,
     totalLength,
     roadWidth: env.roadWidth,
@@ -200,9 +231,13 @@ export function buildTrack(env: EnvironmentDefinition): BuiltTrack {
       maxY: maxY + 520,
     },
     props,
+    propGrid,
+    minimapPath,
     pedestrians,
     railCorridors,
   };
+  builtTrackCache.set(env.id, built);
+  return built;
 }
 
 function isNearRoad(x: number, y: number, samples: TrackSample[], minClearance: number): boolean {
@@ -675,14 +710,14 @@ export function findClosestSample(
   x: number,
   y: number,
   samples: TrackSample[],
-  hintIdx?: number
+  hintIdx?: number,
+  windowRadius = 40
 ): { index: number; distSq: number; lateral: number } {
   const n = samples.length;
   let bestIdx = 0;
   let bestDistSq = Infinity;
 
   if (hintIdx !== undefined) {
-    const windowRadius = 40;
     for (let offset = -windowRadius; offset <= windowRadius; offset++) {
       const idx = ((hintIdx + offset) % n + n) % n;
       const s = samples[idx];

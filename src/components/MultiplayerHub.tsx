@@ -233,11 +233,19 @@ export function MultiplayerHub({
   useEffect(() => {
     if (!user || room) return;
     void refreshPublicRooms();
+    // Skip redundant polling when live push transport (Firestore onSnapshot or WebSocket) is active
+    if (multiplayerClient.transportMode === 'firestore' || multiplayerClient.transportMode === 'websocket') {
+      return;
+    }
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      if (multiplayerClient.transportMode === 'firestore' || multiplayerClient.transportMode === 'websocket') {
+        return;
+      }
       void refreshPublicRooms();
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [user, room, refreshPublicRooms]);
+  }, [user, room, refreshPublicRooms, connState]);
 
   // Subscribe to friendships
   useEffect(() => {

@@ -2,8 +2,9 @@ import { X } from 'lucide-react';
 import { useState } from 'react';
 import { musicPlayer } from '../audio/musicPlayer';
 import { soundEngine } from '../audio/soundEngine';
-import { GameSettings, MusicCategory, MusicRepeatMode } from '../types/game';
+import { GameSettings, GraphicsQuality, MusicCategory, MusicRepeatMode } from '../types/game';
 import { detectDevice, getDeviceLabel } from '../utils/deviceDetection';
+import { detectHardwareCapabilities } from '../utils/performance';
 
 interface SettingsModalProps {
   settings: GameSettings;
@@ -22,6 +23,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [deviceInfo] = useState(() => detectDevice());
+  const [hwCaps] = useState(() => detectHardwareCapabilities());
 
   const update = (patch: Partial<GameSettings>) => {
     const next = { ...settings, ...patch };
@@ -261,6 +263,88 @@ export function SettingsModal({
               }`}
             >
               {settings.minimapVisible ? 'On' : 'Off'}
+            </button>
+          </div>
+        </div>
+
+        {/* Performance & Graphics */}
+        <div className="space-y-3 pt-2 border-t border-white/10 text-xs">
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-slate-300">Graphics Quality</span>
+              <span className="text-[10px] font-mono-tabular text-amber-400 uppercase">
+                Recommended: {hwCaps.recommendedPreset}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {(['auto', 'low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    update({ graphicsQuality: mode });
+                  }}
+                  className={`py-2 rounded-md capitalize font-semibold border cursor-pointer text-[11px] ${
+                    (settings.graphicsQuality ?? 'auto') === mode
+                      ? 'bg-amber-500 text-black border-amber-500'
+                      : 'bg-[#0E1118] text-slate-300 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {mode === 'medium' ? 'Med' : mode}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-slate-300">Frame Rate Cap</span>
+              <span className="text-[10px] font-mono-tabular text-slate-400">
+                {hwCaps.device.isMobile ? 'Battery saver on Auto' : 'Uncapped on Auto'}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {(
+                [
+                  [0, 'Auto'],
+                  [30, '30 FPS'],
+                  [60, '60 FPS'],
+                  [120, '120 FPS'],
+                ] as const
+              ).map(([cap, label]) => (
+                <button
+                  key={cap}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    update({ targetFps: cap });
+                  }}
+                  className={`py-2 rounded-md font-semibold border cursor-pointer ${
+                    (settings.targetFps ?? 0) === cap
+                      ? 'bg-amber-500 text-black border-amber-500'
+                      : 'bg-[#0E1118] text-slate-300 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="text-slate-300">FPS & Performance Monitor</span>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                update({ showFpsCounter: !settings.showFpsCounter });
+              }}
+              className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${
+                settings.showFpsCounter ? 'bg-amber-500 text-black' : 'bg-[#0E1118] text-slate-400 border border-white/10'
+              }`}
+            >
+              {settings.showFpsCounter ? 'On' : 'Off'}
             </button>
           </div>
         </div>

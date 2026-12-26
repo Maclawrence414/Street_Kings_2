@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { DRIVER_BUILDS } from '../data/characters';
 import { DriverBuild, DriverCustomization } from '../types/game';
+import { detectHardwareCapabilities } from '../utils/performance';
 
 interface CharacterPreviewCanvasProps {
   driver?: DriverBuild;
@@ -118,15 +119,22 @@ export function CharacterPreviewCanvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const hwCaps = detectHardwareCapabilities();
+    const dprCap = hwCaps.device.isMobile ? 1.5 : 1.75;
     let rafId = 0;
     const startMs = performance.now();
     let prevMs = startMs;
 
     const draw = (nowMs: number) => {
+      rafId = window.requestAnimationFrame(draw);
+      if (document.hidden) {
+        prevMs = nowMs;
+        return;
+      }
       const dt = Math.min(0.05, (nowMs - prevMs) * 0.001);
       prevMs = nowMs;
       const t = (nowMs - startMs) * 0.001;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const dpr = Math.min(dprCap, window.devicePixelRatio || 1);
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(260, rect.width || 360);
       const height = Math.max(320, rect.height || 440);
@@ -1077,8 +1085,6 @@ export function CharacterPreviewCanvas({
       }
 
       ctx.restore();
-
-      rafId = window.requestAnimationFrame(draw);
     };
 
     rafId = window.requestAnimationFrame(draw);

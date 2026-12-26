@@ -2,8 +2,9 @@ import { useEffect, useRef } from 'react';
 import { CARS, createDefaultCustomization } from '../data/cars';
 import { ENVIRONMENTS } from '../data/environments';
 import { drawDetailedCar } from '../engine/carRenderer';
-import { buildTrack } from '../engine/trackGeometry';
+import { buildTrack, makeCellKey, PROP_CELL_SIZE } from '../engine/trackGeometry';
 import { CarCustomization, CarDefinition } from '../types/game';
+import { detectHardwareCapabilities } from '../utils/performance';
 
 interface BgRacer {
   car: CarDefinition;
@@ -116,7 +117,37 @@ export function HubRaceBackground() {
     let camZoom = 0.76;
     let focusIndex = 0;
     let focusSwapTimer = 11;
+    const hwCaps = detectHardwareCapabilities();
+    const isLowPower = hwCaps.device.isMobile || hwCaps.recommendedPreset === 'low';
+    const dprCap = isLowPower ? 1.0 : 1.25;
+    const minFrameMs = isLowPower ? 1000 / 24 : 1000 / 36;
+
+    const lightSprites = new Map<string, HTMLCanvasElement>();
+    const getLightSprite = (color: string): HTMLCanvasElement => {
+      const existing = lightSprites.get(color);
+      if (existing) return existing;
+      const c = document.createElement('canvas');
+      c.width = 136;
+      c.height = 136;
+      const lctx = c.getContext('2d');
+      if (lctx) {
+        const g = lctx.createRadialGradient(68, 68, 2, 68, 68, 68);
+        g.addColorStop(0, 'rgba(254,243,199,0.28)');
+        g.addColorStop(0.5, `${color}28`);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        lctx.fillStyle = g;
+        lctx.fillRect(0, 0, 136, 136);
+      }
+      lightSprites.set(color, c);
+      return c;
+    };
+
+    let cachedVig: CanvasGradient | null = null;
+    let cachedVigW = 0;
+    let cachedVigH = 0;
+
     let lastTime = performance.now();
+    let lastDrawTime = 0;
     let rafId = 0;
 
     const getSampleAt = (f: number) => {
@@ -247,7 +278,7 @@ export function HubRaceBackground() {
     };
 
     const drawScene = () => {
-      const dpr = Math.min(1.4, window.devicePixelRatio || 1);
+      const dpr = Math.min(dprCap, window.devicePixelRatio || 1);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (w === 0 || h === 0) return;
@@ -271,16 +302,16 @@ export function HubRaceBackground() {
       const viewHalfW = (w * 0.55) / camZoom + 260;
       const viewHalfH = (h * 0.55) / camZoom + 260;
 
-      // Subtle urban block lines
+      // Subtle urban block lines (batched single stroke)
       ctx.strokeStyle = 'rgba(255,255,255,0.03)';
       ctx.lineWidth = 1;
       const step = 160;
+      ctx.beginPath();
       for (let x = Math.floor((camX - viewHalfW) / step) * step; x < camX + viewHalfW; x += step) {
-        ctx.beginPath();
         ctx.moveTo(x, camY - viewHalfH);
         ctx.lineTo(x, camY + viewHalfH);
-        ctx.stroke();
       }
+      ctx.stroke();
 
       // Draw visible road ribbon (culled per sample)
       const drawRibbon = (extra: number, color: string) => {
@@ -317,38 +348,44 @@ export function HubRaceBackground() {
       ctx.stroke();
       ctx.restore();
 
-      // Culled city props (buildings, neon signs, streetlights)
-      for (const p of track.props) {
-        if (Math.abs(p.x - camX) > viewHalfW || Math.abs(p.y - camY) > viewHalfH) continue;
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.angle);
-        if (p.kind === 'streetlight') {
-          const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 68);
-          g.addColorStop(0, 'rgba(254,243,199,0.28)');
-          g.addColorStop(0.5, `${p.color}28`);
-          g.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.arc(0, 0, 68, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (p.kind === 'shopfront' || p.kind === 'skyscraper' || p.kind === 'building') {
-          ctx.fillStyle = 'rgba(0,0,0,0.45)';
-          ctx.fillRect(-p.w * 0.5 + 8, -p.h * 0.5 + 8, p.w, p.h);
-          ctx.fillStyle = p.color;
-          ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
-          ctx.fillStyle = p.accent;
-          ctx.globalAlpha = 0.6;
-          ctx.fillRect(-p.w * 0.4, -p.h * 0.5 + 2, p.w * 0.8, 4);
-          ctx.fillRect(-p.w * 0.4, p.h * 0.5 - 6, p.w * 0.8, 4);
-        } else if (p.kind === 'neon_sign' || p.kind === 'billboard') {
-          ctx.fillStyle = p.color;
-          ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
-          ctx.strokeStyle = p.accent;
-          ctx.lineWidth = 2.5;
-          ctx.strokeRect(-p.w * 0.42, -p.h * 0.42, p.w * 0.84, p.h * 0.84);
+      // Culled city props via spatial grid lookup + cached glow sprites
+      const minCellX = Math.floor((camX - viewHalfW) / PROP_CELL_SIZE);
+      const maxCellX = Math.floor((camX + viewHalfW) / PROP_CELL_SIZE);
+      const minCellY = Math.floor((camY - viewHalfH) / PROP_CELL_SIZE);
+      const maxCellY = Math.floor((camY + viewHalfH) / PROP_CELL_SIZE);
+      for (let cy = minCellY; cy <= maxCellY; cy++) {
+        for (let cx = minCellX; cx <= maxCellX; cx++) {
+          const bucket = track.propGrid.get(makeCellKey(cx, cy));
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const p = bucket[bi];
+            if (Math.abs(p.x - camX) > viewHalfW || Math.abs(p.y - camY) > viewHalfH) continue;
+            if (p.kind === 'streetlight') {
+              ctx.drawImage(getLightSprite(p.color), p.x - 68, p.y - 68);
+              continue;
+            }
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(p.angle);
+            if (p.kind === 'shopfront' || p.kind === 'skyscraper' || p.kind === 'building') {
+              ctx.fillStyle = 'rgba(0,0,0,0.45)';
+              ctx.fillRect(-p.w * 0.5 + 8, -p.h * 0.5 + 8, p.w, p.h);
+              ctx.fillStyle = p.color;
+              ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+              ctx.fillStyle = p.accent;
+              ctx.globalAlpha = 0.6;
+              ctx.fillRect(-p.w * 0.4, -p.h * 0.5 + 2, p.w * 0.8, 4);
+              ctx.fillRect(-p.w * 0.4, p.h * 0.5 - 6, p.w * 0.8, 4);
+            } else if (p.kind === 'neon_sign' || p.kind === 'billboard') {
+              ctx.fillStyle = p.color;
+              ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+              ctx.strokeStyle = p.accent;
+              ctx.lineWidth = 2.5;
+              ctx.strokeRect(-p.w * 0.42, -p.h * 0.42, p.w * 0.84, p.h * 0.84);
+            }
+            ctx.restore();
+          }
         }
-        ctx.restore();
       }
 
       // Elevated commuter train
@@ -438,26 +475,36 @@ export function HubRaceBackground() {
 
       ctx.restore(); // end camera transform
 
-      // Rain & atmospheric contrast vignette so hub glass stays ultra-legible
-      const vig = ctx.createRadialGradient(w * 0.5, h * 0.45, Math.min(w, h) * 0.18, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
-      vig.addColorStop(0, 'rgba(11, 13, 17, 0.18)');
-      vig.addColorStop(1, 'rgba(11, 13, 17, 0.72)');
-      ctx.fillStyle = vig;
+      // Cached contrast vignette so hub glass stays ultra-legible
+      if (!cachedVig || cachedVigW !== w || cachedVigH !== h) {
+        cachedVigW = w;
+        cachedVigH = h;
+        cachedVig = ctx.createRadialGradient(w * 0.5, h * 0.45, Math.min(w, h) * 0.18, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
+        cachedVig.addColorStop(0, 'rgba(11, 13, 17, 0.18)');
+        cachedVig.addColorStop(1, 'rgba(11, 13, 17, 0.72)');
+      }
+      ctx.fillStyle = cachedVig;
       ctx.fillRect(0, 0, w, h);
 
       ctx.restore();
     };
 
     const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
-      if (!document.hidden && !prefersReduced) {
-        stepSimulation(dt);
-      }
-      drawScene();
       if (!prefersReduced) {
         rafId = requestAnimationFrame(tick);
       }
+      if (document.hidden) {
+        lastTime = now;
+        return;
+      }
+      if (now - lastDrawTime < minFrameMs) return;
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      lastDrawTime = now;
+      if (!prefersReduced) {
+        stepSimulation(dt);
+      }
+      drawScene();
     };
 
     drawScene();
@@ -467,6 +514,7 @@ export function HubRaceBackground() {
 
     return () => {
       cancelAnimationFrame(rafId);
+      lightSprites.clear();
     };
   }, []);
 
