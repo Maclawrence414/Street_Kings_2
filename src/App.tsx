@@ -122,6 +122,7 @@ export default function App() {
     }
 
     let cancelled = false;
+    void multiplayerClient.connect(getIdToken);
     void bootstrapCloudUserAccount(user, save, preferredUsernameRef.current)
       .then((record) => {
         if (cancelled) return;
@@ -129,7 +130,6 @@ export default function App() {
         setCloudRecord(record);
         lastCloudSyncJsonRef.current = JSON.stringify(record.saveData);
         setSave(record.saveData);
-        void multiplayerClient.connect(getIdToken);
       })
       .catch((err) => {
         console.error('Cloud bootstrap error:', err);

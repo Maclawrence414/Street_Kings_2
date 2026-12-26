@@ -510,6 +510,10 @@ export function MultiplayerHub({
             <div className="flex items-center gap-2.5 text-xs font-semibold text-amber-400">
               <span>{room.settings.mode.replace('_', ' ').toUpperCase()}</span>
               <span className="text-white/25">·</span>
+              <span className={room.settings.visibility === 'private' ? 'text-sky-300' : 'text-slate-300'}>
+                {room.settings.visibility.toUpperCase()}
+              </span>
+              <span className="text-white/25">·</span>
               <span className="text-emerald-400 font-mono-tabular uppercase">{room.status}</span>
             </div>
             <h1 className="font-display text-3xl font-extrabold text-white">{room.settings.name}</h1>
@@ -869,6 +873,15 @@ export function MultiplayerHub({
                         ? 'Server Offline'
                         : `${onlineCount} Online`}
               </span>
+              {user && (connState === 'reconnecting' || connState === 'error' || connState === 'disconnected') && (
+                <button
+                  type="button"
+                  onClick={() => multiplayerClient.manualReconnect()}
+                  className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 underline cursor-pointer"
+                >
+                  Reconnect
+                </button>
+              )}
             </div>
             {user ? (
               <p className="text-xs text-slate-300 font-mono-tabular">
@@ -1152,6 +1165,7 @@ export function MultiplayerHub({
                   maxLength={10}
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleJoinByCode()}
                   placeholder="ROOM CODE"
                   className="w-32 px-3 py-2 rounded-lg bg-[#0B0D11] border border-white/15 text-xs font-mono-tabular text-white uppercase"
                 />

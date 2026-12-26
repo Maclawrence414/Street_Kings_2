@@ -154,7 +154,12 @@ export async function claimOrChangeNickname(params: {
 
   try {
     await runTransaction(db, async (tx) => {
+      // Firestore requires ALL reads to execute before ANY write in a transaction.
       const userSnap = await tx.get(userRef);
+      const nextNickSnap = await tx.get(nextNickRef);
+      const oldNickSnap = oldNickRef ? await tx.get(oldNickRef) : null;
+      const pubSnap = await tx.get(publicRef);
+
       if (!userSnap.exists()) {
         throw new Error('Driver profile not found. Please sign in again.');
       }
@@ -170,16 +175,11 @@ export async function claimOrChangeNickname(params: {
         }
       }
 
-      const nextNickSnap = await tx.get(nextNickRef);
       if (nextNickSnap.exists() && nextNickSnap.data()?.uid !== uid) {
         throw new Error('That racing nickname is already taken.');
       }
 
-      let canDeleteOld = false;
-      if (oldNickRef) {
-        const oldNickSnap = await tx.get(oldNickRef);
-        canDeleteOld = oldNickSnap.exists() && oldNickSnap.data()?.uid === uid;
-      }
+      const canDeleteOld = Boolean(oldNickRef && oldNickSnap?.exists() && oldNickSnap.data()?.uid === uid);
 
       if (!nextNickSnap.exists()) {
         tx.set(nextNickRef, {
@@ -209,7 +209,6 @@ export async function claimOrChangeNickname(params: {
         updatedAt: serverTimestamp(),
       });
 
-      const pubSnap = await tx.get(publicRef);
       if (pubSnap.exists()) {
         tx.update(publicRef, {
           username: nextName,
@@ -381,21 +380,58 @@ export async function bootstrapCloudUserAccount(
   let lastNicknameChangeAt: number | undefined;
 
   if (!existingUserData) {
+    let resolvedNewName = chosenName;
+    let hasCustomFromRegister = Boolean(preferredUsername && validateNickname(preferredUsername).valid);
+    let nicknameResIdToClaim: string | null = null;
+
+    if (hasCustomFromRegister) {
+      const candidateResId = nicknameToReservationId(resolvedNewName);
+      try {
+        const nickSnap = await getDoc(doc(db, 'nicknames', candidateResId));
+        if (nickSnap.exists() && nickSnap.data()?.uid !== user.uid) {
+          resolvedNewName = sanitizeFirestoreUsername(`Racer_${user.uid.slice(0, 6)}`, user.uid);
+          hasCustomFromRegister = false;
+        } else {
+          nicknameResIdToClaim = candidateResId;
+        }
+      } catch {
+        resolvedNewName = sanitizeFirestoreUsername(`Racer_${user.uid.slice(0, 6)}`, user.uid);
+        hasCustomFromRegister = false;
+      }
+    }
+
     mergedSave = {
       ...localSave,
       avatarId: sanitizeAvatarId(localSave.avatarId),
-      nickname: chosenName,
+      nickname: resolvedNewName,
     };
     const activeCar = CARS.find((c) => c.id === mergedSave.activeCarId) || CARS[0];
     const carCustom = mergedSave.ownedCars[activeCar.id]?.customization || createDefaultCustomization(activeCar);
-    const hasCustomFromRegister = Boolean(preferredUsername && validateNickname(preferredUsername).valid);
     needsNicknameSetup = !hasCustomFromRegister;
+
+    // Reserve nickname cleanly BEFORE marking nicknameClaimed: true
+    if (hasCustomFromRegister && nicknameResIdToClaim) {
+      try {
+        await setDoc(doc(db, 'nicknames', nicknameResIdToClaim), {
+          uid: user.uid,
+          nickname: resolvedNewName,
+          nicknameLower: resolvedNewName.toLowerCase(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        resolvedNewName = sanitizeFirestoreUsername(`Racer_${user.uid.slice(0, 6)}`, user.uid);
+        mergedSave.nickname = resolvedNewName;
+        hasCustomFromRegister = false;
+        needsNicknameSetup = true;
+      }
+    }
 
     try {
       await setDoc(userRef, {
         uid: user.uid,
-        username: chosenName,
-        usernameLower: chosenName.toLowerCase(),
+        username: resolvedNewName,
+        usernameLower: resolvedNewName.toLowerCase(),
         avatarId: mergedSave.avatarId,
         nicknameClaimed: hasCustomFromRegister,
         ...(user.email ? { email: user.email } : {}),
@@ -425,28 +461,12 @@ export async function bootstrapCloudUserAccount(
       handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
     }
 
-    // Reserve nickname cleanly if registered with a valid custom name
-    if (hasCustomFromRegister) {
-      const resId = nicknameToReservationId(chosenName);
-      try {
-        await setDoc(doc(db, 'nicknames', resId), {
-          uid: user.uid,
-          nickname: chosenName,
-          nicknameLower: chosenName.toLowerCase(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        needsNicknameSetup = true;
-      }
-    }
-
     try {
       await setDoc(publicRef, {
         uid: user.uid,
         isPublic: true,
-        username: chosenName,
-        usernameLower: chosenName.toLowerCase(),
+        username: resolvedNewName,
+        usernameLower: resolvedNewName.toLowerCase(),
         avatarId: mergedSave.avatarId,
         ...(user.photoURL ? { avatarUrl: user.photoURL.slice(0, 300) } : {}),
         activeCarId: activeCar.id,
@@ -537,10 +557,11 @@ export async function bootstrapCloudUserAccount(
     }
   }
 
+  const finalName = mergedSave.nickname || chosenName;
   return {
     uid: user.uid,
-    username: chosenName,
-    usernameLower: chosenName.toLowerCase(),
+    username: finalName,
+    usernameLower: finalName.toLowerCase(),
     avatarId: sanitizeAvatarId(mergedSave.avatarId),
     email: user.email || undefined,
     lastNicknameChangeAt,

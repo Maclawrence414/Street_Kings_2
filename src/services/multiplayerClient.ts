@@ -78,18 +78,28 @@ async function safeReadJson<T>(res: Response): Promise<T & { error?: string }> {
   }
 }
 
+export type TransportMode = 'websocket' | 'http' | 'none';
+
 class MultiplayerClient {
   private ws: WebSocket | null = null;
   private getTokenFn: (() => Promise<string | null>) | null = null;
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private httpPollTimer: number | null = null;
+  private wsProbeTimer: number | null = null;
   private reconnectAttempts = 0;
+  private wsFailures = 0;
+  private wsOpenedAuthed = false;
   private shouldStayConnected = false;
   private lastPingMs = 24;
   private localUid: string | null = null;
+  private lastRacePostMs = 0;
+  private racePostInFlight = false;
+  private activePollIntervalMs = 2500;
 
   public connected = false;
   public connectionState: ConnectionState = 'disconnected';
+  public transportMode: TransportMode = 'none';
   public onlineCount = 0;
   public currentRoom: MultiplayerRoomState | null = null;
 
@@ -110,7 +120,62 @@ class MultiplayerClient {
     this.connListeners.forEach((cb) => cb(next));
   }
 
-  public async connect(getToken: () => Promise<string | null>): Promise<void> {
+  private handleServerEvent(msg: Record<string, unknown>): void {
+    const type = String(msg.type || '');
+    if (type === 'presence:update') {
+      this.onlineCount = Number(msg.onlineCount || this.onlineCount);
+      this.emitPresence();
+    } else if (type === 'rooms:updated') {
+      const rooms = Array.isArray(msg.rooms) ? (msg.rooms as PublicRoomListing[]) : [];
+      this.onlineCount = Number(msg.onlineCount || this.onlineCount);
+      this.emitPresence();
+      this.roomsListListeners.forEach((cb) => cb(rooms, this.onlineCount));
+    } else if (type === 'room:joined' || type === 'room:update') {
+      const nextRoom = (msg.room as MultiplayerRoomState) || null;
+      this.setRoom(nextRoom);
+      if (nextRoom && this.localUid) {
+        void syncRoomUpdateToFirestore(nextRoom, this.localUid);
+      }
+    } else if (type === 'room:left' || type === 'room:kicked') {
+      this.setRoom(null);
+      if (type === 'room:kicked') {
+        this.emitError('You were removed from the room by the host.');
+      }
+    } else if (type === 'invite:received') {
+      const invite = msg.invite as RoomInviteNotice;
+      this.inviteListeners.forEach((cb) => cb(invite));
+    } else if (type === 'race:started') {
+      const room = msg.room as MultiplayerRoomState;
+      const raceStartTimeMs = Number(msg.raceStartTimeMs || Date.now() + 3000);
+      this.setRoom(room);
+      if (this.localUid && room.hostId === this.localUid) {
+        void syncRoomUpdateToFirestore(room, this.localUid);
+      }
+      this.raceStartListeners.forEach((cb) => cb(room, raceStartTimeMs));
+    } else if (type === 'race:sync') {
+      const racers = (msg.racers as MultiplayerRacerSync[]) || [];
+      const serverTimeMs = Number(msg.serverTimeMs || Date.now());
+      this.raceSyncListeners.forEach((cb) => cb(racers, serverTimeMs));
+    } else if (type === 'race:correct') {
+      this.raceCorrectListeners.forEach((cb) =>
+        cb({
+          x: Number(msg.x),
+          y: Number(msg.y),
+          vx: Number(msg.vx),
+          vy: Number(msg.vy),
+          lap: Number(msg.lap),
+          progressDist: Number(msg.progressDist),
+        })
+      );
+    } else if (type === 'race:finished') {
+      const summary = msg.summary as MultiplayerRaceSummary;
+      this.raceFinishedListeners.forEach((cb) => cb(summary));
+    } else if (type === 'error') {
+      this.emitError(String(msg.message || 'Server error'));
+    }
+  }
+
+  public async connect(getToken: () => Promise<string | null>, preferWs = true): Promise<void> {
     this.getTokenFn = getToken;
     this.shouldStayConnected = true;
 
@@ -118,7 +183,9 @@ class MultiplayerClient {
       return;
     }
 
-    this.setConnectionState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
+    if (this.transportMode !== 'http') {
+      this.setConnectionState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
+    }
 
     let token: string | null = null;
     try {
@@ -134,6 +201,18 @@ class MultiplayerClient {
       return;
     }
 
+    // If WebSockets already failed behind a proxy, run the authenticated HTTPS live transport immediately
+    if (!preferWs || this.wsFailures >= 1) {
+      const ok = await this.runHttpHeartbeat();
+      if (ok) {
+        this.activateHttpTransport();
+        return;
+      }
+      this.setConnectionState('reconnecting');
+      this.scheduleReconnect();
+      return;
+    }
+
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws`;
 
@@ -141,11 +220,18 @@ class MultiplayerClient {
     try {
       ws = new WebSocket(url);
     } catch {
-      this.setConnectionState('error');
-      this.scheduleReconnect();
+      this.wsFailures += 1;
+      const ok = await this.runHttpHeartbeat();
+      if (ok) {
+        this.activateHttpTransport();
+      } else {
+        this.setConnectionState('error');
+        this.scheduleReconnect();
+      }
       return;
     }
     this.ws = ws;
+    this.wsOpenedAuthed = false;
 
     ws.onopen = async () => {
       if (this.ws !== ws) return;
@@ -159,7 +245,7 @@ class MultiplayerClient {
 
     ws.onerror = () => {
       if (this.ws !== ws) return;
-      this.setConnectionState('error');
+      // Let onclose handle failover cleanly without flashing a false offline error
     };
 
     ws.onmessage = (event) => {
@@ -172,14 +258,19 @@ class MultiplayerClient {
 
       const type = String(msg.type || '');
       if (type === 'auth:ok') {
+        this.wsOpenedAuthed = true;
+        this.wsFailures = 0;
         this.reconnectAttempts = 0;
+        this.stopHttpPoll();
+        this.clearWsProbeTimer();
+        this.transportMode = 'websocket';
         this.localUid = typeof msg.uid === 'string' ? msg.uid : null;
         this.setConnectionState('connected');
         this.onlineCount = Number(msg.onlineCount || 1);
         this.emitPresence();
         if (msg.activeRoom) {
-          this.setRoom(msg.activeRoom as MultiplayerRoomState);
           const room = msg.activeRoom as MultiplayerRoomState;
+          this.setRoom(room);
           if ((room.status === 'countdown' || room.status === 'racing') && room.raceStartTimeMs) {
             this.raceStartListeners.forEach((cb) => cb(room, room.raceStartTimeMs!));
           }
@@ -188,61 +279,13 @@ class MultiplayerClient {
           this.raceSyncListeners.forEach((cb) => cb(msg.rejoinSync as MultiplayerRacerSync[], Date.now()));
         }
         this.startPingLoop();
-      } else if (type === 'presence:update') {
-        this.onlineCount = Number(msg.onlineCount || this.onlineCount);
-        this.emitPresence();
-      } else if (type === 'rooms:updated') {
-        const rooms = Array.isArray(msg.rooms) ? (msg.rooms as PublicRoomListing[]) : [];
-        this.onlineCount = Number(msg.onlineCount || this.onlineCount);
-        this.emitPresence();
-        this.roomsListListeners.forEach((cb) => cb(rooms, this.onlineCount));
       } else if (type === 'pong') {
         const sent = Number(msg.clientTime || Date.now());
         this.lastPingMs = Math.max(4, Math.min(999, Math.round(Date.now() - sent)));
         this.onlineCount = Number(msg.onlineCount || this.onlineCount);
         this.emitPresence();
-      } else if (type === 'room:joined' || type === 'room:update') {
-        const nextRoom = (msg.room as MultiplayerRoomState) || null;
-        this.setRoom(nextRoom);
-        if (nextRoom && this.localUid) {
-          void syncRoomUpdateToFirestore(nextRoom, this.localUid);
-        }
-      } else if (type === 'room:left' || type === 'room:kicked') {
-        this.setRoom(null);
-        if (type === 'room:kicked') {
-          this.emitError('You were removed from the room by the host.');
-        }
-      } else if (type === 'invite:received') {
-        const invite = msg.invite as RoomInviteNotice;
-        this.inviteListeners.forEach((cb) => cb(invite));
-      } else if (type === 'race:started') {
-        const room = msg.room as MultiplayerRoomState;
-        const raceStartTimeMs = Number(msg.raceStartTimeMs || Date.now() + 3000);
-        this.setRoom(room);
-        if (this.localUid && room.hostId === this.localUid) {
-          void syncRoomUpdateToFirestore(room, this.localUid);
-        }
-        this.raceStartListeners.forEach((cb) => cb(room, raceStartTimeMs));
-      } else if (type === 'race:sync') {
-        const racers = (msg.racers as MultiplayerRacerSync[]) || [];
-        const serverTimeMs = Number(msg.serverTimeMs || Date.now());
-        this.raceSyncListeners.forEach((cb) => cb(racers, serverTimeMs));
-      } else if (type === 'race:correct') {
-        this.raceCorrectListeners.forEach((cb) =>
-          cb({
-            x: Number(msg.x),
-            y: Number(msg.y),
-            vx: Number(msg.vx),
-            vy: Number(msg.vy),
-            lap: Number(msg.lap),
-            progressDist: Number(msg.progressDist),
-          })
-        );
-      } else if (type === 'race:finished') {
-        const summary = msg.summary as MultiplayerRaceSummary;
-        this.raceFinishedListeners.forEach((cb) => cb(summary));
-      } else if (type === 'error') {
-        this.emitError(String(msg.message || 'Server error'));
+      } else {
+        this.handleServerEvent(msg);
       }
     };
 
@@ -250,13 +293,154 @@ class MultiplayerClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.stopPingLoop();
-      if (this.shouldStayConnected) {
-        this.setConnectionState('reconnecting');
-        this.scheduleReconnect();
-      } else {
+      if (!this.shouldStayConnected) {
+        this.transportMode = 'none';
         this.setConnectionState('disconnected');
+        return;
       }
+
+      if (!this.wsOpenedAuthed) {
+        this.wsFailures += 1;
+        // Immediately fail over to authenticated HTTPS live transport so the player never stalls on Reconnecting...
+        void this.runHttpHeartbeat().then((ok) => {
+          if (!this.shouldStayConnected) return;
+          if (ok) {
+            this.activateHttpTransport();
+          } else {
+            this.setConnectionState('reconnecting');
+            this.scheduleReconnect();
+          }
+        });
+        return;
+      }
+
+      this.setConnectionState('reconnecting');
+      this.scheduleReconnect();
     };
+  }
+
+  public manualReconnect(): void {
+    if (!this.getTokenFn) return;
+    this.wsFailures = 0;
+    this.reconnectAttempts = 0;
+    this.clearWsProbeTimer();
+    this.stopHttpPoll();
+    if (this.reconnectTimer) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      ws.close();
+    }
+    void this.connect(this.getTokenFn, true);
+  }
+
+  private activateHttpTransport(): void {
+    if (!this.shouldStayConnected) return;
+    this.transportMode = 'http';
+    this.reconnectAttempts = 0;
+    this.setConnectionState('connected');
+    this.startHttpPoll();
+    // Gently probe WebSocket upgrade every 45s in case proxy starts allowing WS
+    this.clearWsProbeTimer();
+    this.wsProbeTimer = window.setTimeout(() => {
+      this.wsProbeTimer = null;
+      if (this.shouldStayConnected && this.transportMode === 'http' && this.getTokenFn && !this.currentRoom) {
+        this.wsFailures = 0;
+        void this.connect(this.getTokenFn, true);
+      }
+    }, 45000);
+  }
+
+  private async runHttpHeartbeat(): Promise<boolean> {
+    if (!this.getTokenFn || !this.shouldStayConnected) return false;
+    try {
+      const headers = await this.authHeaders();
+      const res = await fetch('/api/multiplayer/heartbeat', { method: 'POST', headers });
+      if (!res.ok) return false;
+      const data = await safeReadJson<{
+        uid?: string;
+        onlineCount?: number;
+        activeRoom?: MultiplayerRoomState | null;
+        rooms?: PublicRoomListing[];
+        events?: Record<string, unknown>[];
+        raceSync?: MultiplayerRacerSync[] | null;
+        serverTimeMs?: number;
+      }>(res);
+      if (typeof data.uid === 'string') this.localUid = data.uid;
+      if (typeof data.onlineCount === 'number') {
+        this.onlineCount = data.onlineCount;
+        this.emitPresence();
+      }
+      if (Array.isArray(data.rooms)) {
+        this.roomsListListeners.forEach((cb) => cb(data.rooms!, this.onlineCount));
+      }
+      if (data.activeRoom !== undefined) {
+        const prevRoomId = this.currentRoom?.roomId;
+        const prevStatus = this.currentRoom?.status;
+        this.setRoom(data.activeRoom);
+        if (
+          data.activeRoom &&
+          (data.activeRoom.status === 'countdown' || data.activeRoom.status === 'racing') &&
+          data.activeRoom.raceStartTimeMs &&
+          (prevRoomId !== data.activeRoom.roomId || prevStatus === 'waiting')
+        ) {
+          this.raceStartListeners.forEach((cb) => cb(data.activeRoom!, data.activeRoom!.raceStartTimeMs!));
+        }
+      }
+      if (Array.isArray(data.raceSync)) {
+        this.raceSyncListeners.forEach((cb) => cb(data.raceSync!, Number(data.serverTimeMs || Date.now())));
+      }
+      if (Array.isArray(data.events)) {
+        data.events.forEach((evt) => this.handleServerEvent(evt));
+      }
+      this.reconnectAttempts = 0;
+      if (this.connectionState !== 'connected') {
+        this.transportMode = 'http';
+        this.setConnectionState('connected');
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private startHttpPoll(): void {
+    this.stopHttpPoll();
+    const desiredMs = this.currentRoom ? 1100 : 2500;
+    this.activePollIntervalMs = desiredMs;
+    this.httpPollTimer = window.setInterval(() => {
+      if (!this.shouldStayConnected || this.transportMode !== 'http') {
+        this.stopHttpPoll();
+        return;
+      }
+      const nextDesired = this.currentRoom ? 1100 : 2500;
+      if (nextDesired !== this.activePollIntervalMs) {
+        this.startHttpPoll();
+        return;
+      }
+      void this.runHttpHeartbeat().then((ok) => {
+        if (!ok && this.shouldStayConnected && this.transportMode === 'http') {
+          this.setConnectionState('reconnecting');
+        }
+      });
+    }, desiredMs);
+  }
+
+  private stopHttpPoll(): void {
+    if (this.httpPollTimer) {
+      window.clearInterval(this.httpPollTimer);
+      this.httpPollTimer = null;
+    }
+  }
+
+  private clearWsProbeTimer(): void {
+    if (this.wsProbeTimer) {
+      window.clearTimeout(this.wsProbeTimer);
+      this.wsProbeTimer = null;
+    }
   }
 
   private scheduleReconnect(): void {
@@ -266,7 +450,7 @@ class MultiplayerClient {
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.shouldStayConnected && this.getTokenFn) {
-        void this.connect(this.getTokenFn);
+        void this.connect(this.getTokenFn, this.wsFailures === 0);
       }
     }, delayMs);
   }
@@ -274,8 +458,12 @@ class MultiplayerClient {
   public disconnect(): void {
     this.shouldStayConnected = false;
     this.reconnectAttempts = 0;
+    this.wsFailures = 0;
+    this.transportMode = 'none';
     this.localUid = null;
     this.stopPingLoop();
+    this.stopHttpPoll();
+    this.clearWsProbeTimer();
     if (this.reconnectTimer) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -426,42 +614,111 @@ class MultiplayerClient {
     }
   }
 
+  private async authedPost<T>(url: string, body: Record<string, unknown> = {}): Promise<T & { error?: string }> {
+    const headers = await this.authHeaders();
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    const data = await safeReadJson<T>(res);
+    if (!res.ok) throw new Error(data.error || 'Multiplayer request failed.');
+    return data;
+  }
+
   public leaveRoom(): void {
     const leavingRoom = this.currentRoom;
-    this.sendRaw({ type: 'room:leave' });
+    const sent = this.sendRaw({ type: 'room:leave' });
     this.setRoom(null);
+    if (!sent && leavingRoom) {
+      void this.authedPost(`/api/multiplayer/rooms/${encodeURIComponent(leavingRoom.roomId)}/leave`).catch(() => {
+        // Non-blocking leave cleanup
+      });
+    }
     if (leavingRoom && this.localUid && leavingRoom.hostId === this.localUid && leavingRoom.participants.length <= 1) {
       void deleteRoomFromFirestore(leavingRoom.roomId);
     }
   }
 
   public setReady(ready: boolean, profile?: ClientIdentityPayload): void {
-    this.sendRaw({ type: 'room:ready', ready, profile });
+    const sent = this.sendRaw({ type: 'room:ready', ready, profile });
+    if (!sent && this.currentRoom) {
+      void this.authedPost<{ room?: MultiplayerRoomState }>(
+        `/api/multiplayer/rooms/${encodeURIComponent(this.currentRoom.roomId)}/ready`,
+        { ready, profile }
+      )
+        .then((data) => {
+          if (data.room) this.setRoom(data.room);
+        })
+        .catch((err) => this.emitError(err instanceof Error ? err.message : 'Unable to update ready state.'));
+    }
   }
 
   public updateRoomSettings(settings: Partial<MultiplayerRoomSettings>): void {
-    this.sendRaw({ type: 'room:update_settings', settings });
+    const sent = this.sendRaw({ type: 'room:update_settings', settings });
+    if (!sent && this.currentRoom) {
+      void this.authedPost<{ room?: MultiplayerRoomState }>(
+        `/api/multiplayer/rooms/${encodeURIComponent(this.currentRoom.roomId)}/settings`,
+        { settings }
+      )
+        .then((data) => {
+          if (data.room) this.setRoom(data.room);
+        })
+        .catch((err) => this.emitError(err instanceof Error ? err.message : 'Unable to update room settings.'));
+    }
   }
 
   public kickPlayer(targetUid: string): void {
-    this.sendRaw({ type: 'room:kick', targetUid });
+    const sent = this.sendRaw({ type: 'room:kick', targetUid });
+    if (!sent && this.currentRoom) {
+      void this.authedPost<{ room?: MultiplayerRoomState }>(
+        `/api/multiplayer/rooms/${encodeURIComponent(this.currentRoom.roomId)}/kick`,
+        { targetUid }
+      )
+        .then((data) => {
+          if (data.room) this.setRoom(data.room);
+        })
+        .catch((err) => this.emitError(err instanceof Error ? err.message : 'Unable to remove player.'));
+    }
   }
 
   public sendRoomInvite(toUid: string): void {
-    this.sendRaw({ type: 'invite:send', toUid });
+    const sent = this.sendRaw({ type: 'invite:send', toUid });
+    if (!sent && this.currentRoom) {
+      void this.authedPost(`/api/multiplayer/rooms/${encodeURIComponent(this.currentRoom.roomId)}/invite`, { toUid }).catch(
+        (err) => this.emitError(err instanceof Error ? err.message : 'Unable to send invite.')
+      );
+    }
   }
 
   public sendDirectChallenge(toUid: string, environmentId: EnvironmentId, profile: ClientIdentityPayload): void {
     const sent = this.sendRaw({ type: 'challenge:send', toUid, environmentId, profile });
     if (!sent) {
-      this.emitError('Realtime server is reconnecting. Please try again in a moment.');
+      void this.authedPost<{ room?: MultiplayerRoomState }>('/api/multiplayer/challenge', {
+        toUid,
+        environmentId,
+        profile,
+      })
+        .then((data) => {
+          if (data.room) this.setRoom(data.room);
+        })
+        .catch((err) => this.emitError(err instanceof Error ? err.message : 'Unable to send 1v1 challenge.'));
     }
   }
 
   public startRace(): void {
     const sent = this.sendRaw({ type: 'room:start' });
-    if (!sent) {
-      this.emitError('Connection lost while starting race. Reconnecting...');
+    if (!sent && this.currentRoom) {
+      void this.authedPost<{ room?: MultiplayerRoomState; raceStartTimeMs?: number }>(
+        `/api/multiplayer/rooms/${encodeURIComponent(this.currentRoom.roomId)}/start`
+      )
+        .then((data) => {
+          if (data.room && data.raceStartTimeMs) {
+            this.setRoom(data.room);
+            this.raceStartListeners.forEach((cb) => cb(data.room!, data.raceStartTimeMs!));
+          }
+        })
+        .catch((err) => this.emitError(err instanceof Error ? err.message : 'Unable to start race.'));
     }
   }
 
@@ -488,7 +745,37 @@ class MultiplayerClient {
     topSpeedKmh: number;
     finished: boolean;
   }): void {
-    this.sendRaw({ type: 'race:state', ...payload });
+    const sent = this.sendRaw({ type: 'race:state', ...payload });
+    if (sent || !this.shouldStayConnected) return;
+
+    // Rate-limited HTTPS race telemetry sync fallback (max ~8Hz, single in-flight request)
+    const now = Date.now();
+    if (this.racePostInFlight || now - this.lastRacePostMs < 120) return;
+    this.lastRacePostMs = now;
+    this.racePostInFlight = true;
+    void this.authedPost<{
+      racers?: MultiplayerRacerSync[];
+      serverTimeMs?: number;
+      correction?: ServerCorrectionPayload | null;
+      events?: Record<string, unknown>[];
+    }>(`/api/multiplayer/rooms/${encodeURIComponent(payload.roomId)}/race-state`, payload)
+      .then((data) => {
+        if (Array.isArray(data.racers)) {
+          this.raceSyncListeners.forEach((cb) => cb(data.racers!, Number(data.serverTimeMs || Date.now())));
+        }
+        if (data.correction) {
+          this.raceCorrectListeners.forEach((cb) => cb(data.correction!));
+        }
+        if (Array.isArray(data.events)) {
+          data.events.forEach((evt) => this.handleServerEvent(evt));
+        }
+      })
+      .catch(() => {
+        // Retry cleanly on next tick
+      })
+      .finally(() => {
+        this.racePostInFlight = false;
+      });
   }
 
   public onRoom(cb: (room: MultiplayerRoomState | null) => void): () => void {

@@ -125,8 +125,87 @@ interface SocketSession {
 const rooms = new Map<string, InternalRoom>();
 const codeToRoomId = new Map<string, string>();
 const userSockets = new Map<string, WebSocket>();
+const httpSessions = new Map<string, number>();
+const pendingEvents = new Map<string, Record<string, unknown>[]>();
 const socketSessions = new Map<WebSocket, SocketSession>();
 const userRooms = new Map<string, string>();
+
+const HTTP_SESSION_TTL_MS = 18000;
+
+function isUserOnline(uid: string): boolean {
+  const ws = userSockets.get(uid);
+  if (ws && ws.readyState === WebSocket.OPEN) return true;
+  const lastSeen = httpSessions.get(uid);
+  return typeof lastSeen === 'number' && Date.now() - lastSeen <= HTTP_SESSION_TTL_MS;
+}
+
+function getOnlineCount(): number {
+  const active = new Set<string>();
+  const now = Date.now();
+  for (const [uid, ws] of userSockets.entries()) {
+    if (ws.readyState === WebSocket.OPEN) active.add(uid);
+  }
+  for (const [uid, lastSeen] of httpSessions.entries()) {
+    if (now - lastSeen <= HTTP_SESSION_TTL_MS) {
+      active.add(uid);
+    } else {
+      httpSessions.delete(uid);
+      pendingEvents.delete(uid);
+    }
+  }
+  return active.size;
+}
+
+function queueUserEvent(uid: string, payload: Record<string, unknown>): void {
+  const type = String(payload.type || '');
+  // Skip high-frequency frame syncs in queue (served live via heartbeat / race-state)
+  if (type === 'race:sync' || type === 'presence:update' || type === 'rooms:updated' || type === 'room:update') {
+    return;
+  }
+  let q = pendingEvents.get(uid);
+  if (!q) {
+    q = [];
+    pendingEvents.set(uid, q);
+  }
+  q.push(payload);
+  if (q.length > 40) q.splice(0, q.length - 40);
+}
+
+function deliverToUser(uid: string, payload: Record<string, unknown>): void {
+  const ws = userSockets.get(uid);
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    sendWs(ws, payload);
+    return;
+  }
+  if (isUserOnline(uid)) {
+    queueUserEvent(uid, payload);
+  }
+}
+
+function touchHttpSession(uid: string): void {
+  httpSessions.set(uid, Date.now());
+  const roomId = userRooms.get(uid);
+  if (roomId && rooms.has(roomId)) {
+    const room = rooms.get(roomId)!;
+    const p = room.state.participants.find((item) => item.uid === uid);
+    if (p && !p.connected) {
+      p.connected = true;
+      const racer = room.racers.get(uid);
+      if (racer && !racer.sync.dnf) {
+        racer.sync.connected = true;
+        racer.disconnectDeadlineMs = null;
+      }
+      broadcastRoomState(room);
+    }
+  }
+}
+
+function drainPendingEvents(uid: string): Record<string, unknown>[] {
+  const q = pendingEvents.get(uid);
+  if (!q || q.length === 0) return [];
+  pendingEvents.set(uid, []);
+  return q;
+}
 
 function computeRankTitle(points: number): string {
   if (points >= 2400) return 'Street King';
@@ -175,8 +254,7 @@ function sendWs(ws: WebSocket | undefined, payload: Record<string, unknown>): vo
 
 function broadcastRoom(room: InternalRoom, payload: Record<string, unknown>): void {
   for (const p of room.state.participants) {
-    const ws = userSockets.get(p.uid);
-    if (ws) sendWs(ws, payload);
+    deliverToUser(p.uid, payload);
   }
 }
 
@@ -212,13 +290,14 @@ function buildPublicRoomSummaries() {
 
 function broadcastRoomsDirectory(): void {
   const publicRooms = buildPublicRoomSummaries();
+  const onlineCount = getOnlineCount();
   for (const ws of userSockets.values()) {
-    sendWs(ws, { type: 'rooms:updated', rooms: publicRooms, onlineCount: userSockets.size });
+    sendWs(ws, { type: 'rooms:updated', rooms: publicRooms, onlineCount });
   }
 }
 
 function broadcastPresence(): void {
-  const onlineCount = userSockets.size;
+  const onlineCount = getOnlineCount();
   const activeRooms = Array.from(rooms.values()).filter((r) => r.state.status !== 'finished').length;
   for (const ws of userSockets.values()) {
     sendWs(ws, { type: 'presence:update', onlineCount, activeRooms });
@@ -727,14 +806,36 @@ async function bootstrapServer(): Promise<void> {
       (r) => r.state.settings.visibility === 'public' && r.state.status === 'waiting'
     ).length;
     res.json({
-      onlineCount: userSockets.size,
+      onlineCount: getOnlineCount(),
       totalRooms: rooms.size,
       publicWaitingRooms: publicWaiting,
     });
   });
 
-  app.get('/api/multiplayer/rooms', verifyBearerToken, (_req, res) => {
-    res.json({ rooms: buildPublicRoomSummaries(), onlineCount: userSockets.size });
+  app.get('/api/multiplayer/rooms', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    res.json({ rooms: buildPublicRoomSummaries(), onlineCount: getOnlineCount() });
+  });
+
+  app.post('/api/multiplayer/heartbeat', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const activeRoomId = userRooms.get(user.uid);
+    const room = activeRoomId ? rooms.get(activeRoomId) : undefined;
+    const raceSync =
+      room && (room.state.status === 'countdown' || room.state.status === 'racing')
+        ? Array.from(room.racers.values()).map((r) => r.sync)
+        : null;
+    res.json({
+      uid: user.uid,
+      onlineCount: getOnlineCount(),
+      activeRoom: room ? room.state : null,
+      rooms: buildPublicRoomSummaries(),
+      events: drainPendingEvents(user.uid),
+      raceSync,
+      serverTimeMs: Date.now(),
+    });
   });
 
   app.post('/api/multiplayer/rooms', verifyBearerToken, (req, res) => {
@@ -757,6 +858,7 @@ async function bootstrapServer(): Promise<void> {
     userRooms.set(user.uid, room.state.roomId);
     const session = userSockets.get(user.uid) ? socketSessions.get(userSockets.get(user.uid)!) : undefined;
     if (session) session.roomId = room.state.roomId;
+    touchHttpSession(user.uid);
     broadcastPresence();
     broadcastRoomsDirectory();
     res.json({ room: room.state });
@@ -783,6 +885,7 @@ async function bootstrapServer(): Promise<void> {
     const ws = userSockets.get(user.uid);
     const session = ws ? socketSessions.get(ws) : undefined;
     if (session) session.roomId = room.state.roomId;
+    touchHttpSession(user.uid);
     res.json({ room: room.state });
   });
 
@@ -808,6 +911,7 @@ async function bootstrapServer(): Promise<void> {
     const ws = userSockets.get(user.uid);
     const session = ws ? socketSessions.get(ws) : undefined;
     if (session) session.roomId = room.state.roomId;
+    touchHttpSession(user.uid);
     res.json({ room: room.state });
   });
 
@@ -872,9 +976,292 @@ async function bootstrapServer(): Promise<void> {
     const ws = userSockets.get(user.uid);
     const session = ws ? socketSessions.get(ws) : undefined;
     if (session) session.roomId = chosenRoom.state.roomId;
+    touchHttpSession(user.uid);
     broadcastPresence();
     broadcastRoomsDirectory();
     res.json({ room: chosenRoom.state });
+  });
+
+  app.post('/api/multiplayer/rooms/:roomId/leave', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    leaveCurrentRoom(user.uid);
+    const ws = userSockets.get(user.uid);
+    const session = ws ? socketSessions.get(ws) : undefined;
+    if (session) session.roomId = null;
+    broadcastPresence();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/multiplayer/rooms/:roomId/ready', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const room = rooms.get(String(req.params.roomId || ''));
+    if (!room || room.state.status !== 'waiting') {
+      res.status(404).json({ error: 'Room is not available.' });
+      return;
+    }
+    const p = room.state.participants.find((item) => item.uid === user.uid);
+    if (!p) {
+      res.status(403).json({ error: 'Not a participant in this room.' });
+      return;
+    }
+    p.ready = Boolean(req.body?.ready);
+    const profile = req.body?.profile as PlayerIdentityPayload | undefined;
+    if (profile && profile.carId) {
+      p.carId = CAR_BASE_MAX_SPEED[profile.carId] ? profile.carId : p.carId;
+      p.carCustom = profile.carCustom;
+      p.upgrades = profile.upgrades;
+      p.driverId = profile.driverId;
+      p.driverCustomization = profile.driverCustomization;
+    }
+    broadcastRoomState(room);
+    res.json({ room: room.state });
+  });
+
+  app.post('/api/multiplayer/rooms/:roomId/settings', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const room = rooms.get(String(req.params.roomId || ''));
+    if (!room || room.state.status !== 'waiting' || room.state.hostId !== user.uid) {
+      res.status(403).json({ error: 'Only the host can update settings while waiting.' });
+      return;
+    }
+    const patch = req.body?.settings as Partial<MultiplayerRoomSettings> | undefined;
+    if (patch) {
+      if (patch.environmentId && VALID_ENVIRONMENTS.includes(patch.environmentId)) {
+        room.state.settings.environmentId = patch.environmentId;
+      }
+      if (typeof patch.laps === 'number') {
+        room.state.settings.laps = Math.min(12, Math.max(1, Math.round(patch.laps)));
+      }
+      if (typeof patch.maxPlayers === 'number') {
+        room.state.settings.maxPlayers = Math.min(8, Math.max(Math.max(2, room.state.participants.length), Math.round(patch.maxPlayers)));
+      }
+      if (typeof patch.nitroAllowed === 'boolean') room.state.settings.nitroAllowed = patch.nitroAllowed;
+      if (typeof patch.collisionsEnabled === 'boolean') room.state.settings.collisionsEnabled = patch.collisionsEnabled;
+      if (patch.visibility === 'public' || patch.visibility === 'private') room.state.settings.visibility = patch.visibility;
+      if (typeof patch.name === 'string' && patch.name.trim().length >= 2) {
+        room.state.settings.name = patch.name.trim().slice(0, 48);
+      }
+      for (const p of room.state.participants) {
+        if (p.uid !== room.state.hostId) p.ready = false;
+      }
+      broadcastRoomState(room);
+      broadcastRoomsDirectory();
+    }
+    res.json({ room: room.state });
+  });
+
+  app.post('/api/multiplayer/rooms/:roomId/kick', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const room = rooms.get(String(req.params.roomId || ''));
+    const targetUid = typeof req.body?.targetUid === 'string' ? req.body.targetUid : '';
+    if (!room || room.state.status !== 'waiting' || room.state.hostId !== user.uid || !targetUid || targetUid === user.uid) {
+      res.status(403).json({ error: 'Unable to remove player.' });
+      return;
+    }
+    room.state.participants = room.state.participants.filter((p) => p.uid !== targetUid);
+    if (userRooms.get(targetUid) === room.state.roomId) userRooms.delete(targetUid);
+    const targetWs = userSockets.get(targetUid);
+    if (targetWs) {
+      const tSess = socketSessions.get(targetWs);
+      if (tSess) tSess.roomId = null;
+    }
+    deliverToUser(targetUid, { type: 'room:kicked', roomId: room.state.roomId });
+    reassignGridSlots(room);
+    broadcastRoomState(room);
+    broadcastRoomsDirectory();
+    res.json({ room: room.state });
+  });
+
+  app.post('/api/multiplayer/rooms/:roomId/start', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const room = rooms.get(String(req.params.roomId || ''));
+    if (!room || room.state.status !== 'waiting' || room.state.hostId !== user.uid) {
+      res.status(403).json({ error: 'Only the host can start the race.' });
+      return;
+    }
+    if (room.state.participants.length < 2) {
+      res.status(400).json({ error: 'Need at least 2 players in the lobby to start.' });
+      return;
+    }
+    const unready = room.state.participants.filter((p) => p.uid !== room.state.hostId && !p.ready);
+    if (unready.length > 0) {
+      res.status(400).json({ error: 'Wait until all racers mark Ready.' });
+      return;
+    }
+    startMultiplayerRace(room);
+    res.json({ room: room.state, raceStartTimeMs: room.state.raceStartTimeMs });
+  });
+
+  app.post('/api/multiplayer/rooms/:roomId/invite', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const room = rooms.get(String(req.params.roomId || ''));
+    const toUid = typeof req.body?.toUid === 'string' ? req.body.toUid : '';
+    if (!room || !toUid || toUid === user.uid) {
+      res.status(400).json({ error: 'Invalid invite target.' });
+      return;
+    }
+    const sender = room.state.participants.find((p) => p.uid === user.uid);
+    if (!sender) {
+      res.status(403).json({ error: 'Not in this room.' });
+      return;
+    }
+    if (!room.state.invitedUids.includes(toUid) && room.state.invitedUids.length < 16) {
+      room.state.invitedUids.push(toUid);
+    }
+    const notice: RoomInviteNotice = {
+      inviteId: `inv_${crypto.randomBytes(4).toString('hex')}`,
+      roomId: room.state.roomId,
+      roomCode: room.state.code,
+      roomName: room.state.settings.name,
+      mode: room.state.settings.mode,
+      environmentId: room.state.settings.environmentId,
+      fromUid: user.uid,
+      fromName: sender.username || 'Friend',
+      sentAtMs: Date.now(),
+    };
+    deliverToUser(toUid, { type: 'invite:received', invite: notice });
+    broadcastRoomState(room);
+    res.json({ ok: true, invite: notice });
+  });
+
+  app.post('/api/multiplayer/challenge', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const toUid = typeof req.body?.toUid === 'string' ? req.body.toUid : '';
+    const profile = req.body?.profile as PlayerIdentityPayload | undefined;
+    const environmentId = VALID_ENVIRONMENTS.includes(req.body?.environmentId as EnvironmentId)
+      ? (req.body.environmentId as EnvironmentId)
+      : 'nightlife';
+    if (!toUid || toUid === user.uid || !profile?.carId) {
+      res.status(400).json({ error: 'Invalid challenge request.' });
+      return;
+    }
+    leaveCurrentRoom(user.uid);
+    const room = createRoomRecord(user.uid, profile, {
+      name: `${sanitizeUsername(profile.username)} 1v1 Duel`,
+      mode: 'friend_race',
+      visibility: 'private',
+      environmentId,
+      laps: 3,
+      maxPlayers: 2,
+      nitroAllowed: true,
+      collisionsEnabled: true,
+    });
+    room.state.invitedUids.push(toUid);
+    userRooms.set(user.uid, room.state.roomId);
+    const ws = userSockets.get(user.uid);
+    const session = ws ? socketSessions.get(ws) : undefined;
+    if (session) session.roomId = room.state.roomId;
+
+    const notice: RoomInviteNotice = {
+      inviteId: `inv_${crypto.randomBytes(4).toString('hex')}`,
+      roomId: room.state.roomId,
+      roomCode: room.state.code,
+      roomName: room.state.settings.name,
+      mode: 'friend_race',
+      environmentId,
+      fromUid: user.uid,
+      fromName: sanitizeUsername(profile.username),
+      sentAtMs: Date.now(),
+    };
+    deliverToUser(toUid, { type: 'invite:received', invite: notice });
+    broadcastPresence();
+    res.json({ room: room.state });
+  });
+
+  app.post('/api/multiplayer/rooms/:roomId/race-state', verifyBearerToken, (req, res) => {
+    const user = (req as Request & { firebaseUser?: DecodedIdToken }).firebaseUser!;
+    touchHttpSession(user.uid);
+    const room = rooms.get(String(req.params.roomId || ''));
+    if (!room) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+    const now = Date.now();
+    const racer = room.racers.get(user.uid);
+    let correction: Record<string, unknown> | null = null;
+    if (racer && !racer.sync.finished && !racer.sync.dnf && (room.state.status === 'countdown' || room.state.status === 'racing')) {
+      const msg = req.body as Record<string, unknown>;
+      const raceStartMs = room.state.raceStartTimeMs || now;
+      if (now >= raceStartMs - 150) {
+        const x = Number(msg.x);
+        const y = Number(msg.y);
+        const vx = Number(msg.vx);
+        const vy = Number(msg.vy);
+        const angle = Number(msg.angle);
+        const lap = Math.max(1, Math.round(Number(msg.lap || 1)));
+        const sampleIdx = Math.max(0, Math.round(Number(msg.sampleIdx || 0)));
+        const sampleCount = Math.max(64, Math.round(Number(msg.sampleCount || 512)));
+        const progressDist = Number(msg.progressDist || 0);
+        const topSpeedKmh = Math.max(0, Math.round(Number(msg.topSpeedKmh || 0)));
+        if ([x, y, vx, vy, angle, progressDist].every(Number.isFinite)) {
+          const maxEnv = racer.maxSpeedEnvelopePx;
+          if (Math.hypot(vx, vy) > maxEnv * 1.15) {
+            racer.strikes += 1;
+            correction = {
+              x: racer.sync.x,
+              y: racer.sync.y,
+              vx: racer.sync.vx * 0.5,
+              vy: racer.sync.vy * 0.5,
+              lap: racer.sync.lap,
+              progressDist: racer.sync.progressDist,
+            };
+          } else {
+            const sector = Math.min(3, Math.floor((sampleIdx / sampleCount) * 4));
+            racer.sectorsVisited.add(sector);
+            let acceptedLap = racer.sync.lap;
+            if (lap > racer.sync.lap) {
+              const lapElapsedMs = now - racer.lastLapAdvanceAtMs;
+              if (racer.sectorsVisited.size >= 3 && lapElapsedMs >= 10000) {
+                acceptedLap = racer.sync.lap + 1;
+                racer.lastLapAdvanceAtMs = now;
+                racer.sectorsVisited.clear();
+                racer.sectorsVisited.add(sector);
+              } else {
+                correction = { x, y, vx, vy, lap: racer.sync.lap, progressDist: racer.sync.progressDist };
+              }
+            }
+            racer.lastTelemetryAtMs = now;
+            racer.sync.x = x;
+            racer.sync.y = y;
+            racer.sync.vx = vx;
+            racer.sync.vy = vy;
+            racer.sync.angle = angle;
+            racer.sync.steerAngle = Number(msg.steerAngle || 0);
+            racer.sync.wheelSpin = Number(msg.wheelSpin || 0);
+            racer.sync.braking = Boolean(msg.braking);
+            racer.sync.reversing = Boolean(msg.reversing);
+            racer.sync.nitroActive = room.state.settings.nitroAllowed && Boolean(msg.nitroActive);
+            racer.sync.drifting = Boolean(msg.drifting);
+            racer.sync.slipAngle = Number(msg.slipAngle || 0);
+            racer.sync.bodyRoll = Number(msg.bodyRoll || 0);
+            racer.sync.pitch = Number(msg.pitch || 0);
+            racer.sync.lap = acceptedLap;
+            racer.sync.sampleIdx = sampleIdx;
+            racer.sync.progressDist = Math.max(racer.sync.progressDist - 250, progressDist);
+            racer.sync.topSpeedKmh = Math.min(Math.round(maxEnv * 0.46), Math.max(racer.sync.topSpeedKmh, topSpeedKmh));
+            racer.sync.serverTimeMs = now;
+            if (acceptedLap > room.state.settings.laps) {
+              racer.sync.finished = true;
+              racer.sync.finishTimeMs = Math.max(1000, now - raceStartMs);
+              broadcastRoom(room, { type: 'race:player_finished', uid: user.uid, finishTimeMs: racer.sync.finishTimeMs });
+            }
+          }
+        }
+      }
+    }
+    res.json({
+      racers: Array.from(room.racers.values()).map((r) => r.sync),
+      serverTimeMs: now,
+      correction,
+      events: drainPendingEvents(user.uid),
+    });
   });
 
   if (!IS_PROD) {
@@ -1045,7 +1432,7 @@ export class ErrorOverlay extends BaseElement {}
           sendWs(ws, {
             type: 'auth:ok',
             uid: decoded.uid,
-            onlineCount: userSockets.size,
+            onlineCount: getOnlineCount(),
             activeRoom,
             rejoinSync,
           });
@@ -1077,7 +1464,7 @@ export class ErrorOverlay extends BaseElement {}
           type: 'pong',
           clientTime,
           serverTime: Date.now(),
-          onlineCount: userSockets.size,
+          onlineCount: getOnlineCount(),
         });
         return;
       }
@@ -1178,8 +1565,8 @@ export class ErrorOverlay extends BaseElement {}
         if (targetWs) {
           const tSess = socketSessions.get(targetWs);
           if (tSess) tSess.roomId = null;
-          sendWs(targetWs, { type: 'room:kicked', roomId: room.state.roomId });
         }
+        deliverToUser(targetUid, { type: 'room:kicked', roomId: room.state.roomId });
         reassignGridSlots(room);
         broadcastRoomState(room);
         return;
@@ -1207,7 +1594,7 @@ export class ErrorOverlay extends BaseElement {}
           fromName: sender?.username || 'Friend',
           sentAtMs: Date.now(),
         };
-        sendWs(userSockets.get(toUid), { type: 'invite:received', invite: notice });
+        deliverToUser(toUid, { type: 'invite:received', invite: notice });
         broadcastRoomState(room);
         return;
       }
@@ -1247,7 +1634,7 @@ export class ErrorOverlay extends BaseElement {}
           fromName: sanitizeUsername(profile.username),
           sentAtMs: Date.now(),
         };
-        sendWs(userSockets.get(toUid), { type: 'invite:received', invite: notice });
+        deliverToUser(toUid, { type: 'invite:received', invite: notice });
         broadcastPresence();
         return;
       }
@@ -1399,20 +1786,22 @@ export class ErrorOverlay extends BaseElement {}
       socketSessions.delete(ws);
       if (session.uid && userSockets.get(session.uid) === ws) {
         userSockets.delete(session.uid);
-        const roomId = userRooms.get(session.uid);
-        if (roomId && rooms.has(roomId)) {
-          const room = rooms.get(roomId)!;
-          if (room.state.status === 'countdown' || room.state.status === 'racing') {
-            const p = room.state.participants.find((item) => item.uid === session.uid);
-            if (p) p.connected = false;
-            const racer = room.racers.get(session.uid);
-            if (racer) {
-              racer.sync.connected = false;
-              racer.disconnectDeadlineMs = Date.now() + 20000;
+        if (!isUserOnline(session.uid)) {
+          const roomId = userRooms.get(session.uid);
+          if (roomId && rooms.has(roomId)) {
+            const room = rooms.get(roomId)!;
+            if (room.state.status === 'countdown' || room.state.status === 'racing') {
+              const p = room.state.participants.find((item) => item.uid === session.uid);
+              if (p) p.connected = false;
+              const racer = room.racers.get(session.uid);
+              if (racer) {
+                racer.sync.connected = false;
+                racer.disconnectDeadlineMs = Date.now() + 20000;
+              }
+              broadcastRoomState(room);
+            } else {
+              leaveCurrentRoom(session.uid);
             }
-            broadcastRoomState(room);
-          } else {
-            leaveCurrentRoom(session.uid);
           }
         }
         broadcastPresence();
